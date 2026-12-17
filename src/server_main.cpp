@@ -140,6 +140,8 @@ std::uint64_t metadata_integer(const ynix_ai_engine::GgufInfo& info, const std::
                               std::uint64_t fallback = 0) {
     const auto* value = info.find_metadata(key);
     if (const auto* number = value ? std::get_if<std::uint64_t>(value) : nullptr) return *number;
+    if (const auto* number = value ? std::get_if<std::int64_t>(value) : nullptr; number && *number >= 0)
+        return static_cast<std::uint64_t>(*number);
     return fallback;
 }
 

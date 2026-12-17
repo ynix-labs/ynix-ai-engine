@@ -12,6 +12,8 @@ namespace {
 std::uint64_t read_integer(const GgufInfo& info, const std::string& key, std::uint64_t fallback = 0) {
     const auto* value = info.find_metadata(key);
     if (const auto* integer = value ? std::get_if<std::uint64_t>(value) : nullptr) return *integer;
+    if (const auto* integer = value ? std::get_if<std::int64_t>(value) : nullptr; integer && *integer >= 0)
+        return static_cast<std::uint64_t>(*integer);
     return fallback;
 }
 
@@ -19,6 +21,7 @@ float read_float(const GgufInfo& info, const std::string& key, float fallback) {
     const auto* value = info.find_metadata(key);
     if (const auto* number = value ? std::get_if<double>(value) : nullptr) return static_cast<float>(*number);
     if (const auto* integer = value ? std::get_if<std::uint64_t>(value) : nullptr) return static_cast<float>(*integer);
+    if (const auto* integer = value ? std::get_if<std::int64_t>(value) : nullptr) return static_cast<float>(*integer);
     return fallback;
 }
 
@@ -61,7 +64,48 @@ std::size_t read_head_dimension(const GgufInfo& info, const QwenConfig& config) 
     return q_width / config.query_heads;
 }
 
-std::string format_chat(const std::vector<ChatMessage>& messages) {
+std::string unescape_template_literal(std::string_view literal) {
+    std::string value;
+    value.reserve(literal.size());
+    for (std::size_t i = 0; i < literal.size(); ++i) {
+        if (literal[i] != '\\' || i + 1 == literal.size()) {
+            value.push_back(literal[i]);
+            continue;
+        }
+        const char escaped = literal[++i];
+        switch (escaped) {
+        case 'n': value.push_back('\n'); break;
+        case 'r': value.push_back('\r'); break;
+        case 't': value.push_back('\t'); break;
+        case '\\': value.push_back('\\'); break;
+        case '\'': value.push_back('\''); break;
+        case '"': value.push_back('"'); break;
+        default: value.push_back('\\'); value.push_back(escaped); break;
+        }
+    }
+    return value;
+}
+
+std::string default_system_message(const GgufInfo& model) {
+    const auto* value = model.find_metadata("tokenizer.chat_template");
+    const auto* chat_template = value ? std::get_if<std::string>(value) : nullptr;
+    if (!chat_template) return {};
+    constexpr std::string_view marker = "<|im_start|>system\\n";
+    constexpr std::string_view end = "<|im_end|>\\n'";
+    std::size_t cursor = 0;
+    while ((cursor = chat_template->find(marker, cursor)) != std::string::npos) {
+        const auto begin = cursor + marker.size();
+        const auto finish = chat_template->find(end, begin);
+        const auto expression_end = chat_template->find("}}", begin);
+        cursor = begin;
+        if (finish == std::string::npos || finish == begin || expression_end == std::string::npos ||
+            finish > expression_end) continue;
+        return unescape_template_literal(std::string_view(*chat_template).substr(begin, finish - begin));
+    }
+    return {};
+}
+
+std::string format_chat_body(const std::vector<ChatMessage>& messages) {
     if (messages.empty()) throw std::invalid_argument("a conversa precisa ter ao menos uma mensagem");
     std::string prompt;
     for (const auto& message : messages) {
@@ -115,6 +159,16 @@ std::uint32_t choose_token(const std::vector<float>& logits, const GenerationOpt
 }
 
 } // namespace
+
+std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const GgufInfo& model) {
+    if (messages.empty()) throw std::invalid_argument("a conversa precisa ter ao menos uma mensagem");
+    auto effective = messages;
+    if (effective.front().role != "system") {
+        auto system = default_system_message(model);
+        if (!system.empty()) effective.insert(effective.begin(), {"system", std::move(system)});
+    }
+    return format_chat_body(effective);
+}
 
 QwenRuntime::QwenRuntime(const std::filesystem::path& model_path, std::size_t context_length)
     : model_(model_path), tokenizer_(model_.info()), config_(read_config(model_.info(), context_length)),
@@ -202,12 +256,24 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
     return matvec(head, hidden);
 }
 
+std::vector<float> QwenRuntime::evaluate_prompt(const std::vector<ChatMessage>& messages) {
+    reset();
+    const auto prompt_ids = tokenizer_.encode(format_chat_prompt(messages, model_.info()));
+    if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
+    if (prompt_ids.size() > config_.context_length)
+        throw std::out_of_range("prompt excede contexto configurado");
+    std::vector<float> logits;
+    for (std::size_t position = 0; position < prompt_ids.size(); ++position)
+        logits = forward_token(prompt_ids[position], position);
+    return logits;
+}
+
 GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
                                        const GenerationOptions& options) {
     if (options.temperature < 0.0f) throw std::invalid_argument("temperature nao pode ser negativa");
     if (!(options.top_p > 0.0f && options.top_p <= 1.0f)) throw std::invalid_argument("top_p deve estar em (0, 1]");
     reset();
-    const auto prompt_ids = tokenizer_.encode(format_chat(messages));
+    const auto prompt_ids = tokenizer_.encode(format_chat_prompt(messages, model_.info()));
     if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
     if (prompt_ids.size() + options.max_tokens > config_.context_length)
         throw std::out_of_range("prompt e resposta excedem contexto configurado");

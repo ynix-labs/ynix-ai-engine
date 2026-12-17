@@ -130,6 +130,7 @@ std::int64_t read_special_id(const GgufInfo& model, const char* key) {
     const auto* value = model.find_metadata(key);
     if (const auto* id = value ? std::get_if<std::uint64_t>(value) : nullptr)
         return *id <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ? static_cast<std::int64_t>(*id) : -1;
+    if (const auto* id = value ? std::get_if<std::int64_t>(value) : nullptr) return *id;
     return -1;
 }
 
@@ -145,9 +146,12 @@ GgufTokenizer::GgufTokenizer(const GgufInfo& model) {
 
     const auto* types_value = model.find_metadata("tokenizer.ggml.token_type");
     const auto* token_types = types_value ? std::get_if<std::vector<std::uint64_t>>(types_value) : nullptr;
+    const auto* signed_token_types = types_value ? std::get_if<std::vector<std::int64_t>>(types_value) : nullptr;
     for (std::size_t i = 0; i < tokens_.size(); ++i) {
         token_ids_.emplace(tokens_[i], static_cast<std::uint32_t>(i));
-        const auto type = token_types && i < token_types->size() ? (*token_types)[i] : 1;
+        const auto type = token_types && i < token_types->size() ? (*token_types)[i]
+            : signed_token_types && i < signed_token_types->size() && (*signed_token_types)[i] >= 0
+                ? static_cast<std::uint64_t>((*signed_token_types)[i]) : 1;
         special_[i] = type == 3 || type == 4;
         if (special_[i]) special_tokens_by_length_.push_back(tokens_[i]);
     }

@@ -43,6 +43,8 @@ struct GenerationResult {
     std::string finish_reason{"length"};
 };
 
+std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const GgufInfo& model);
+
 // Incremental, one-token-at-a-time CPU forward path for Qwen2/Qwen3 GGUF.
 class QwenRuntime {
 public:
@@ -53,6 +55,7 @@ public:
     const GgufTokenizer& tokenizer() const noexcept { return tokenizer_; }
     const GgufInfo& model_info() const noexcept { return model_.info(); }
     std::vector<float> forward_token(std::uint32_t token_id, std::size_t position);
+    std::vector<float> evaluate_prompt(const std::vector<ChatMessage>& messages);
     GenerationResult generate(const std::vector<ChatMessage>& messages,
                               const GenerationOptions& options = {});
     void reset();

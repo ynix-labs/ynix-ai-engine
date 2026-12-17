@@ -46,4 +46,4 @@ Invoke-RestMethod http://127.0.0.1:8080/v1/models | ConvertTo-Json -Depth 8
 Invoke-RestMethod http://127.0.0.1:8080/api/tags | ConvertTo-Json -Depth 8
 ```
 
-Consulte [ROADMAP.md](ROADMAP.md) para os criterios que definem quando a engine esta completa.
+Consulte [ROADMAP.md](ROADMAP.md) para os criterios que definem quando a engine esta completa e [docs/MODEL_COMPATIBILITY.md](docs/MODEL_COMPATIBILITY.md) para a matriz de modelos testados.

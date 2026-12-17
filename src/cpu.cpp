@@ -116,7 +116,7 @@ float half_to_float(std::uint16_t bits) {
             int shift = 0;
             while ((mantissa & 0x400u) == 0) { mantissa <<= 1; ++shift; }
             mantissa &= 0x3ffu;
-            value = sign | (static_cast<std::uint32_t>(127 - 15 - shift) << 23) | (mantissa << 13);
+            value = sign | (static_cast<std::uint32_t>(127 - 14 - shift) << 23) | (mantissa << 13);
         }
     } else if (exponent == 0x1f) value = sign | 0x7f800000u | (mantissa << 13);
     else value = sign | ((exponent + 112u) << 23) | (mantissa << 13);

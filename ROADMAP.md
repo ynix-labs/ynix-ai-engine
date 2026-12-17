@@ -16,6 +16,9 @@ Consideramos a engine 100% pronta quando todos os criterios de aceite abaixo for
 - [ ] Ter testes automatizados de formato, quantizacao, operadores, tokenizer e geracao; compilar de forma reproduzivel no Windows.
 - [ ] Documentar CLI/API, opcoes, formatos suportados, limites conhecidos, compilacao e diagnostico.
 - [ ] Entregar `Ynix AI Engine Server.exe` somente com API HTTP, metadados GGUF organizados, seguranca de bind remoto e comportamento validado.
+- [ ] Gerar embeddings Nomic BERT GGUF com tokenizer WordPiece, encoder bidirecional e pooling validados.
+- [ ] Executar transcricao Whisper e sintese Kokoro nos arquivos de audio listados na matriz de compatibilidade.
+- [ ] Executar geracao de imagem no checkpoint safetensors DreamShaper com CLIP, UNet, scheduler e VAE.
 
 ## Etapas
 

@@ -47,13 +47,13 @@ std::uint64_t type_size(ValueType type) {
 MetadataValue read_value(std::istream& in, ValueType type) {
     switch (type) {
     case ValueType::UInt8: return static_cast<std::uint64_t>(read_scalar<std::uint8_t>(in));
-    case ValueType::Int8: return static_cast<std::uint64_t>(static_cast<std::int64_t>(read_scalar<std::int8_t>(in)));
+    case ValueType::Int8: return static_cast<std::int64_t>(read_scalar<std::int8_t>(in));
     case ValueType::UInt16: return static_cast<std::uint64_t>(read_scalar<std::uint16_t>(in));
-    case ValueType::Int16: return static_cast<std::uint64_t>(static_cast<std::int64_t>(read_scalar<std::int16_t>(in)));
+    case ValueType::Int16: return static_cast<std::int64_t>(read_scalar<std::int16_t>(in));
     case ValueType::UInt32: return static_cast<std::uint64_t>(read_scalar<std::uint32_t>(in));
-    case ValueType::Int32: return static_cast<std::uint64_t>(static_cast<std::int64_t>(read_scalar<std::int32_t>(in)));
+    case ValueType::Int32: return static_cast<std::int64_t>(read_scalar<std::int32_t>(in));
     case ValueType::UInt64: return read_scalar<std::uint64_t>(in);
-    case ValueType::Int64: return static_cast<std::uint64_t>(read_scalar<std::int64_t>(in));
+    case ValueType::Int64: return read_scalar<std::int64_t>(in);
     case ValueType::Float32: return static_cast<double>(read_scalar<float>(in));
     case ValueType::Float64: return read_scalar<double>(in);
     case ValueType::Bool: return read_scalar<std::uint8_t>(in) != 0;
@@ -76,6 +76,21 @@ MetadataValue read_value(std::istream& in, ValueType type) {
                     ? static_cast<double>(read_scalar<float>(in)) : read_scalar<double>(in));
             return values;
         }
+        if (element_type == ValueType::Int8 || element_type == ValueType::Int16 ||
+            element_type == ValueType::Int32 || element_type == ValueType::Int64) {
+            std::vector<std::int64_t> values;
+            values.reserve(static_cast<std::size_t>(count));
+            for (std::uint64_t i = 0; i < count; ++i) {
+                switch (element_type) {
+                case ValueType::Int8: values.push_back(read_scalar<std::int8_t>(in)); break;
+                case ValueType::Int16: values.push_back(read_scalar<std::int16_t>(in)); break;
+                case ValueType::Int32: values.push_back(read_scalar<std::int32_t>(in)); break;
+                case ValueType::Int64: values.push_back(read_scalar<std::int64_t>(in)); break;
+                default: break;
+                }
+            }
+            return values;
+        }
         if (element_type == ValueType::Array) throw std::runtime_error("array de arrays GGUF nao suportado");
         (void)type_size(element_type);
         std::vector<std::uint64_t> values;
@@ -83,13 +98,11 @@ MetadataValue read_value(std::istream& in, ValueType type) {
         for (std::uint64_t i = 0; i < count; ++i) {
             switch (element_type) {
             case ValueType::UInt8: values.push_back(read_scalar<std::uint8_t>(in)); break;
-            case ValueType::Int8: values.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(read_scalar<std::int8_t>(in)))); break;
+            case ValueType::Int8: case ValueType::Int16: case ValueType::Int32: case ValueType::Int64:
+                throw std::runtime_error("signed GGUF array dispatch failed");
             case ValueType::UInt16: values.push_back(read_scalar<std::uint16_t>(in)); break;
-            case ValueType::Int16: values.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(read_scalar<std::int16_t>(in)))); break;
             case ValueType::UInt32: values.push_back(read_scalar<std::uint32_t>(in)); break;
-            case ValueType::Int32: values.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(read_scalar<std::int32_t>(in)))); break;
             case ValueType::UInt64: values.push_back(read_scalar<std::uint64_t>(in)); break;
-            case ValueType::Int64: values.push_back(static_cast<std::uint64_t>(read_scalar<std::int64_t>(in))); break;
             case ValueType::Bool: values.push_back(read_scalar<std::uint8_t>(in) != 0); break;
             default: throw std::runtime_error("tipo de array GGUF nao suportado");
             }

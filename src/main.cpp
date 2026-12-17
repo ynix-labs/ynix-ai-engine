@@ -7,7 +7,9 @@
 #include "ynix_ai_engine/cpu.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -36,6 +38,7 @@ void usage() {
               << "Uso:\n"
               << "  \"Ynix AI Engine\" inspect <modelo.gguf> [--tensors|--validate|--metadata]\n"
               << "  \"Ynix AI Engine\" tokenize <modelo.gguf> <texto>\n"
+              << "  \"Ynix AI Engine\" score <modelo.gguf> <prompt> [top_k]\n"
               << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids]\n"
               << "  \"Ynix AI Engine\" diagnostics\n";
 }
@@ -44,6 +47,32 @@ void usage() {
 int run(int argc, char** argv) {
     if (argc >= 2 && std::string(argv[1]) == "diagnostics") {
         std::cout << "CPU worker pool: " << ynix_ai_engine::cpu_worker_count() << " threads\n";
+        return 0;
+    }
+    if (argc >= 4 && std::string(argv[1]) == "score") {
+        try {
+            const std::size_t top_k = argc >= 5 ? std::stoull(argv[4]) : 10;
+            if (top_k == 0) throw std::invalid_argument("top_k deve ser maior que zero");
+            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096};
+            const auto logits = runtime.evaluate_prompt({{"user", argv[3]}});
+            std::vector<std::size_t> ids(logits.size());
+            for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = i;
+            const auto count = std::min(top_k, ids.size());
+            std::partial_sort(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(count), ids.end(),
+                [&](std::size_t a, std::size_t b) { return logits[a] > logits[b]; });
+            const float maximum = *std::max_element(logits.begin(), logits.end());
+            double total = 0.0;
+            for (const auto value : logits) total += std::exp(static_cast<double>(value - maximum));
+            const double log_normalizer = maximum + std::log(total);
+            std::cout << "token_id\tlogit\tlogprob\n" << std::setprecision(10);
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto id = ids[i];
+                std::cout << id << '\t' << logits[id] << '\t' << (static_cast<double>(logits[id]) - log_normalizer) << '\n';
+            }
+        } catch (const std::exception& error) {
+            std::cerr << "Erro: " << error.what() << '\n';
+            return 1;
+        }
         return 0;
     }
     if (argc >= 4 && std::string(argv[1]) == "generate") {

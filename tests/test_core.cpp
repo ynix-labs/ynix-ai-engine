@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -40,6 +41,25 @@ void test_q4_k_decode() {
     near(output[64], 0.0f, 1e-6f, "Q4_K unused group should decode to zero");
 }
 
+void test_quantized_fp16_subnormal_scales() {
+    std::array<std::byte, 144> q4{};
+    q4[0] = std::byte{0x01}; // smallest positive FP16 subnormal in d
+    q4[4] = std::byte{1};
+    q4[16] = std::byte{1};
+    std::array<float, 256> q4_output{};
+    ynix_ai_engine::dequantize_q4_k(q4, q4_output);
+    near(q4_output[0], std::ldexp(1.0f, -24), 1e-12f, "Q4_K FP16 subnormal scale was decoded incorrectly");
+
+    std::array<std::byte, 210> q6{};
+    q6[0] = std::byte{1};
+    q6[192] = std::byte{1};
+    q6[208] = std::byte{1}; // smallest positive FP16 subnormal in d
+    std::array<float, 256> q6_output{};
+    ynix_ai_engine::dequantize_q6_k(q6, q6_output);
+    near(q6_output[0], -31.0f * std::ldexp(1.0f, -24), 1e-12f,
+         "Q6_K FP16 subnormal scale was decoded incorrectly");
+}
+
 void test_q6_k_decode() {
     std::array<std::byte, 210> block{};
     block[0] = std::byte{1};
@@ -61,6 +81,17 @@ void test_cpu_matvec_f32() {
     const auto output = ynix_ai_engine::cpu_matvec(tensor, bytes, input);
     near(output[0], 17, 1e-6f, "F32 matvec row zero incorrect");
     near(output[1], 39, 1e-6f, "F32 matvec row one incorrect");
+}
+
+void test_cpu_load_fp16_subnormals() {
+    const std::array<std::uint16_t, 3> bits{0x0001, 0x0200, 0x8001};
+    std::array<std::byte, sizeof(bits)> bytes{};
+    std::memcpy(bytes.data(), bits.data(), sizeof(bits));
+    const ynix_ai_engine::TensorInfo tensor{"half_subnormal", {3}, 1, 0};
+    const auto values = ynix_ai_engine::cpu_load_vector(tensor, bytes);
+    near(values[0], std::ldexp(1.0f, -24), 1e-12f, "F16 minimum subnormal was decoded incorrectly");
+    near(values[1], std::ldexp(1.0f, -15), 1e-10f, "F16 upper subnormal was decoded incorrectly");
+    near(values[2], -std::ldexp(1.0f, -24), 1e-12f, "negative F16 subnormal was decoded incorrectly");
 }
 
 void test_transformer_ops() {
@@ -96,7 +127,7 @@ void test_tokenizer_special_tokens() {
     ynix_ai_engine::GgufInfo model;
     model.metadata.emplace_back("tokenizer.ggml.tokens", std::vector<std::string>{"a", "<|im_start|>"});
     model.metadata.emplace_back("tokenizer.ggml.merges", std::vector<std::string>{});
-    model.metadata.emplace_back("tokenizer.ggml.token_type", std::vector<std::uint64_t>{1, 3});
+    model.metadata.emplace_back("tokenizer.ggml.token_type", std::vector<std::int64_t>{1, 3});
     const ynix_ai_engine::GgufTokenizer tokenizer(model);
     const auto ids = tokenizer.encode("a<|im_start|>");
     require(ids == std::vector<std::uint32_t>{0, 1}, "tokenizer special-token recognition incorrect");
@@ -118,6 +149,21 @@ void test_tokenizer_utf8_byte_bpe() {
     require(tokenizer.decode(ids) == "\xC3\xA1", "UTF-8 byte-level BPE round trip incorrect");
 }
 
+void test_chat_template_default_system_message() {
+    ynix_ai_engine::GgufInfo model;
+    model.metadata.emplace_back("tokenizer.chat_template",
+        R"({{- '<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n' }})");
+    const auto prompt = ynix_ai_engine::format_chat_prompt({{"user", "Oi"}}, model);
+    require(prompt == "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n"
+                      "<|im_start|>user\nOi<|im_end|>\n<|im_start|>assistant\n",
+            "Qwen default system message from GGUF chat template was not applied");
+
+    const auto custom = ynix_ai_engine::format_chat_prompt({{"system", "Meu sistema"}, {"user", "Oi"}}, model);
+    require(custom == "<|im_start|>system\nMeu sistema<|im_end|>\n"
+                      "<|im_start|>user\nOi<|im_end|>\n<|im_start|>assistant\n",
+            "explicit system message did not override the template default");
+}
+
 struct FixtureTensor {
     std::string name;
     std::vector<std::uint64_t> dimensions;
@@ -127,6 +173,10 @@ struct FixtureTensor {
 
 void append_u32(std::vector<std::byte>& out, std::uint32_t value) {
     for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::byte>((value >> (i * 8)) & 0xff));
+}
+
+void append_u16(std::vector<std::byte>& out, std::uint16_t value) {
+    for (int i = 0; i < 2; ++i) out.push_back(static_cast<std::byte>((value >> (i * 8)) & 0xff));
 }
 
 void append_u64(std::vector<std::byte>& out, std::uint64_t value) {
@@ -144,7 +194,7 @@ std::vector<std::byte> make_header(const std::string& architecture,
     for (const char c : std::string("GGUF")) out.push_back(static_cast<std::byte>(c));
     append_u32(out, 3);
     append_u64(out, tensors.size());
-    append_u64(out, 14);
+    append_u64(out, 16);
 
     append_string(out, "general.architecture"); append_u32(out, 8); append_string(out, architecture);
     append_string(out, architecture + ".embedding_length"); append_u32(out, 4); append_u32(out, 4);
@@ -164,6 +214,11 @@ std::vector<std::byte> make_header(const std::string& architecture,
     for (int i = 0; i < 4; ++i) append_u32(out, 1);
     append_string(out, "tokenizer.ggml.bos_token_id"); append_u32(out, 4); append_u32(out, 0);
     append_string(out, "tokenizer.ggml.eos_token_id"); append_u32(out, 4); append_u32(out, 3);
+    append_string(out, "fixture.signed_scalar"); append_u32(out, 5); append_u32(out, std::bit_cast<std::uint32_t>(std::int32_t{-7}));
+    append_string(out, "fixture.signed_array"); append_u32(out, 9); append_u32(out, 3); append_u64(out, 3);
+    append_u16(out, std::bit_cast<std::uint16_t>(std::int16_t{-2}));
+    append_u16(out, std::bit_cast<std::uint16_t>(std::int16_t{4}));
+    append_u16(out, std::bit_cast<std::uint16_t>(std::int16_t{-9}));
 
     for (const auto& tensor : tensors) {
         append_string(out, tensor.name);
@@ -243,6 +298,15 @@ private:
 
 void test_tiny_qwen_forward(bool qwen3) {
     TemporaryModel fixture(qwen3);
+    const auto info = ynix_ai_engine::read_gguf(fixture.path());
+    const auto* signed_scalar = info.find_metadata("fixture.signed_scalar");
+    const auto* signed_array = info.find_metadata("fixture.signed_array");
+    require(signed_scalar && std::get_if<std::int64_t>(signed_scalar) &&
+            *std::get_if<std::int64_t>(signed_scalar) == -7,
+            "GGUF signed scalar metadata was not preserved");
+    require(signed_array && std::get_if<std::vector<std::int64_t>>(signed_array) &&
+            *std::get_if<std::vector<std::int64_t>>(signed_array) == std::vector<std::int64_t>{-2, 4, -9},
+            "GGUF signed array metadata was not preserved");
     ynix_ai_engine::QwenRuntime runtime(fixture.path(), 8);
     const auto logits = runtime.forward_token(0, 0);
     require(logits.size() == 4, "tiny Qwen forward returned wrong vocabulary width");
@@ -271,12 +335,15 @@ void test_json_unicode_round_trip() {
 int main() {
     try {
         test_q4_k_decode();
+        test_quantized_fp16_subnormal_scales();
         test_q6_k_decode();
         test_cpu_matvec_f32();
+        test_cpu_load_fp16_subnormals();
         test_transformer_ops();
         test_gqa_kv_cache();
         test_tokenizer_special_tokens();
         test_tokenizer_utf8_byte_bpe();
+        test_chat_template_default_system_message();
         test_tiny_qwen_forward(false);
         test_tiny_qwen_forward(true);
         test_json_unicode_round_trip();
