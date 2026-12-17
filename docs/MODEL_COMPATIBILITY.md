@@ -34,7 +34,7 @@ Os 14 arquivos de `models/language` passaram por `inspect --validate`: GGUF v3 r
 - Fallback CPU com orçamento Vulkan de `1 MiB`: primeiro ID gerado para `Oi` coincide com a referência nos dois alvos (Qwen3 Huihui `81096`; Qwen2.5 Coder `42719`). Isso exercita inferência real sem cache de pesos GPU, mas não mede pressão de VRAM nem throughput.
 - Suite `core`: passou após a correção do extrator dinâmico do template, além das correções anteriores de FP16 subnormal e metadados GGUF assinados.
 
-As diferenças nas logprobs dos candidatos abaixo do líder ainda precisam de tolerâncias justificadas e comparações em mais prompts. Esses resultados não certificam a compatibilidade integral dos modelos.
+Além das diferenças nos candidatos abaixo do líder, a comparação por vocabulário completo em um prefixo reproduzível de 33 IDs encontrou RMSE elevado nas logprobs quantizadas (`1.164616` Qwen3; `0.857477` Qwen2.5). A validação numérica integral não está aprovada; consulte `docs/NUMERICAL_VALIDATION.md` para o método e limites da medição.
 
 ## Embeddings, audio e imagem
 

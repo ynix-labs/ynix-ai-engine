@@ -36,11 +36,12 @@ $chatmlPrompt = "<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n"
 & ".\build-gcc\Ynix AI Engine.exe" score "caminho\modelo.gguf" "Ola" 5
 & ".\build-gcc\Ynix AI Engine.exe" vulkan-info
 & ".\build-gcc\Ynix AI Engine.exe" score-raw "caminho\modelo.gguf" $chatmlPrompt 5 "81096,0"
+& ".\build-gcc\Ynix AI Engine.exe" dump-logits-raw "caminho\modelo.gguf" $chatmlPrompt "81096,0" "$env:TEMP\logits.f32" --context 4096
 & ".\build-gcc\Ynix AI Engine.exe" diagnostics
 & ".\build-gcc\Ynix AI Engine Server.exe" --model $model --host 127.0.0.1 --port 8080
 ```
 
-`score` avalia o prompt usando o template de conversa do runtime. `score-raw` avalia o texto literal fornecido sem inserir template e pode anexar IDs de tokens gerados (`suffix_token_ids_csv`), evitando retokenizar esses IDs. Ambos imprimem os maiores logits e logprobs para diagnóstico.
+`score` avalia o prompt usando o template de conversa do runtime. `score-raw` avalia o texto literal sem inserir template e pode anexar IDs (`suffix_token_ids_csv`), evitando retokenizá-los; esses dois comandos imprimem os maiores logits e logprobs. `dump-logits-raw` grava o vetor final completo como F32 little-endian; use `-` no argumento de prompt para avaliar somente os IDs fornecidos.
 
 O parser nao carrega os dados dos pesos para um buffer separado. Arquivos GGUF e executaveis ficam fora do controle de versao por `.gitignore`.
 

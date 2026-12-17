@@ -20,6 +20,15 @@ Para repetir a comparação em uma máquina de desenvolvimento:
 
 O script executa 26 prompts nos dois modelos contra o binário externo `llama-tokenize.exe`. Esse comparador é opcional e não é usado pelo build nem pelo runtime Ynix. O teste unitário permanente cobre as regras Qwen2 com vocabulário sintético. A pré-tokenização Qwen2 difere da GPT-2 genérica registrada em `tokenizer.ggml.model`; o identificador relevante é `tokenizer.ggml.pre` (ver [regex do tokenizer Qwen2](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen2/tokenization_qwen2.py#L421) e [mapeamento de pre-tokenizadores no llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-vocab.cpp#L2837)).
 
+Para comparar uma distribuição completa, use o comparador opcional (ele chama `llama-perplexity` somente como referência de desenvolvimento):
+
+```powershell
+.\scripts\compare_reference_logits.ps1 `
+  -ReferencePerplexity "caminho\llama-perplexity.exe" `
+  -Qwen3Model "caminho\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf" `
+  -Qwen25Model "caminho\Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M.gguf"
+```
+
 ## Resultados
 
 | Modelo | Prompt | IDs Ynix | IDs llama.cpp | Resultado |
@@ -51,6 +60,17 @@ Os IDs do prompt `Oi` foram comparados antes do score; os vetores de entrada cor
 ## Vulkan
 
 O dispositivo enumerado pelo loader é `AMD Radeon RX 580 2048SP`; o driver informa 8 GiB de memória local. O shader de GEMV Q4_K/Q6_K passou comparação com a referência CPU em fixtures sintéticas (4 linhas, largura 256, tolerância absoluta `5e-4`). Após integrar o kernel, o caminho automático da CLI também gerou quatro IDs iguais à referência nos dois GGUF-alvo. O cache de pesos tem limite configurável; com `--gpu-memory-limit-mib 1`, ambos os modelos geraram o primeiro token pelo fallback CPU e coincidiram com a referência (`81096` no Qwen3 Huihui, `42719` no Qwen2.5 Coder). Isso valida esses casos de fallback, não pressão real de VRAM, desempenho em prompts longos nem o modo híbrido completo.
+
+### Logprobs de vocabulário completo
+
+`dump-logits-raw` exporta o vetor de logits F32 do Ynix para IDs fixos (`-` indica prompt textual vazio). `scripts/compare_reference_logits.ps1` compara uma posição usando o dump de logprobs quantizados produzido por `llama-perplexity`. O script lê os IDs do próprio arquivo de referência e os envia ao Ynix sem retokenização; assim ambos recebem exatamente o mesmo prefixo. As logprobs da referência são compactadas em 16 bits e limitadas à cauda `-16`, portanto esta comparação mede a distribuição representável pelo arquivo, não igualdade bit a bit dos logits brutos. Ambos os caminhos foram forçados à CPU (orçamento Vulkan de 1 MiB), com contexto 64 e prefixo de 33 IDs, usando o corpus repetível de `Oi` separado por espaços.
+
+| Modelo | Top ID Ynix/referência | Erro absoluto da logprob do líder | Maior erro, logprob > -16 | RMSE, logprob > -16 | Itens comparados |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Huihui Qwen3 4B | `506 / 506` | `0.012319` | `6.089189` | `1.164616` | 5.517 |
+| Qwen2.5 Coder 3B | `506 / 506` | `0.003345` | `2.799549` | `0.857477` | 5.490 |
+
+Os IDs líderes coincidem, mas a comparação do restante da distribuição revela divergência numérica significativa. O RMSE inclui logprobs quantizadas acima de `-16`; por isso não deve ser interpretado como erro dos logits brutos. A divergência exige investigação no forward antes de definir tolerâncias. O critério numérico segue aberto; faltam mais posições/prompts, referência sem compressão/clipping e estados por camada.
 
 O antigo valor Qwen2.5 `-0.060557` foi produzido pelo prompt incorreto antes da correção do extrator de template. Com a entrada corrigida, a logprob do token líder fica a cerca de `0.000247` da referência; outros candidatos ainda apresentam diferenças maiores. No Qwen3, a logprob do líder difere cerca de `0.015802`. A comparação numérica permanece aberta até que a distribuição completa, estados intermediários e tolerâncias sejam validados.
 

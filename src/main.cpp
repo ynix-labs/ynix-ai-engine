@@ -7,10 +7,12 @@
 #include "ynix_ai_engine/cpu.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <iomanip>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -43,6 +45,7 @@ void usage() {
               << "  \"Ynix AI Engine\" tokenize <modelo.gguf> <texto>\n"
               << "  \"Ynix AI Engine\" score <modelo.gguf> <prompt> [top_k]\n"
               << "  \"Ynix AI Engine\" score-raw <modelo.gguf> <prompt_chatml> [top_k] [suffix_token_ids_csv]\n"
+              << "  \"Ynix AI Engine\" dump-logits-raw <modelo.gguf> <prompt|-> <suffix_token_ids_csv> <saida.f32> [--context N]\n"
               << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids] [--gpu-memory-limit-mib MiB]\n"
               << "  \"Ynix AI Engine\" vulkan-info\n"
               << "  \"Ynix AI Engine\" diagnostics\n";
@@ -64,6 +67,22 @@ std::size_t gpu_memory_limit_bytes(int argc, char** argv, int first_option) {
 bool has_option(int argc, char** argv, const std::string_view option) {
     for (int i = 1; i < argc; ++i) if (std::string_view(argv[i]) == option) return true;
     return false;
+}
+
+std::vector<std::uint32_t> parse_token_ids(std::string_view remaining) {
+    std::vector<std::uint32_t> ids;
+    while (!remaining.empty()) {
+        const auto comma = remaining.find(',');
+        const auto part = remaining.substr(0, comma);
+        if (part.empty()) throw std::invalid_argument("lista de IDs possui item vazio");
+        const auto parsed = std::stoull(std::string(part));
+        if (parsed > std::numeric_limits<std::uint32_t>::max())
+            throw std::out_of_range("ID de token excede uint32");
+        ids.push_back(static_cast<std::uint32_t>(parsed));
+        if (comma == std::string_view::npos) break;
+        remaining.remove_prefix(comma + 1);
+    }
+    return ids;
 }
 }
 
@@ -121,22 +140,9 @@ int run(int argc, char** argv) {
             const std::size_t top_k = argc >= 5 ? std::stoull(argv[4]) : 10;
             if (top_k == 0) throw std::invalid_argument("top_k deve ser maior que zero");
             ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096, gpu_memory_limit_bytes(argc, argv, 6)};
-            std::vector<std::uint32_t> suffix_ids;
-            if (argc >= 6) {
-                std::string_view remaining(argv[5]);
-                while (!remaining.empty()) {
-                    const auto comma = remaining.find(',');
-                    const auto part = remaining.substr(0, comma);
-                    if (part.empty()) throw std::invalid_argument("lista de IDs possui item vazio");
-                    const auto parsed = std::stoull(std::string(part));
-                    if (parsed > std::numeric_limits<std::uint32_t>::max())
-                        throw std::out_of_range("ID de token excede uint32");
-                    suffix_ids.push_back(static_cast<std::uint32_t>(parsed));
-                    if (comma == std::string_view::npos) break;
-                    remaining.remove_prefix(comma + 1);
-                }
-            }
-            const auto logits = runtime.evaluate_raw_prompt(argv[3], suffix_ids);
+            const auto suffix_ids = argc >= 6 ? parse_token_ids(argv[5]) : std::vector<std::uint32_t>{};
+            const std::string_view prompt = std::string_view(argv[3]) == "-" ? std::string_view{} : argv[3];
+            const auto logits = runtime.evaluate_raw_prompt(prompt, suffix_ids);
             std::vector<std::size_t> ids(logits.size());
             for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = i;
             const auto count = std::min(top_k, ids.size());
@@ -151,6 +157,36 @@ int run(int argc, char** argv) {
                 const auto id = ids[i];
                 std::cout << id << '\t' << logits[id] << '\t' << (static_cast<double>(logits[id]) - log_normalizer) << '\n';
             }
+        } catch (const std::exception& error) {
+            std::cerr << "Erro: " << error.what() << '\n';
+            return 1;
+        }
+        return 0;
+    }
+    if (argc >= 6 && std::string(argv[1]) == "dump-logits-raw") {
+        try {
+            if constexpr (std::endian::native != std::endian::little)
+                throw std::runtime_error("dump-logits-raw requer host little-endian");
+            if (!std::numeric_limits<float>::is_iec559)
+                throw std::runtime_error("dump-logits-raw requer float IEEE-754");
+            const auto suffix_ids = parse_token_ids(argv[4]);
+            std::size_t context = 4096;
+            for (int i = 6; i < argc; ++i) {
+                if (std::string_view(argv[i]) == "--context") {
+                    if (i + 1 >= argc) throw std::invalid_argument("--context exige um valor");
+                    context = std::stoull(argv[++i]);
+                    if (context == 0) throw std::invalid_argument("--context deve ser maior que zero");
+                }
+            }
+            const auto budget = gpu_memory_limit_bytes(argc, argv, 6);
+            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), context, budget};
+            const auto logits = runtime.evaluate_raw_prompt(argv[3], suffix_ids);
+            std::ofstream output(utf8_path(argv[5]), std::ios::binary | std::ios::trunc);
+            if (!output) throw std::runtime_error("nao foi possivel criar arquivo de logits");
+            output.write(reinterpret_cast<const char*>(logits.data()),
+                         static_cast<std::streamsize>(logits.size() * sizeof(float)));
+            if (!output) throw std::runtime_error("falha ao gravar arquivo de logits");
+            std::cout << "Logits F32 little-endian gravados: " << logits.size() << '\n';
         } catch (const std::exception& error) {
             std::cerr << "Erro: " << error.what() << '\n';
             return 1;
