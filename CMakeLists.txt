@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ynix_ai_engine VERSION 0.1.0 LANGUAGES CXX)
+project(ynix_ai_engine VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,7 @@ add_executable(ynix_ai_engine
     src/quant.cpp
     src/cpu.cpp
     src/ops.cpp
+    src/tokenizer.cpp
 )
 set_target_properties(ynix_ai_engine PROPERTIES OUTPUT_NAME "Ynix AI Engine")
 target_include_directories(ynix_ai_engine PRIVATE include)

@@ -10,7 +10,7 @@ Engine de inferencia local, iniciada como projeto C++20 independente.
 
 ## Estado
 
-A engine le cabecalhos GGUF, indexa tensores e mapeia os pesos no espaco de enderecamento virtual, sem copiar o arquivo inteiro para outro buffer de RAM. Os decodificadores Q4_K/Q6_K, multiplicacao matriz-vetor em Q4_K/Q6_K/F16/F32 e primitivas RMSNorm, SiLU e softmax para CPU estao implementados. Ainda nao executa inferencia completa: tokenizer, RoPE, atencao, KV cache e amostragem precisam ser integrados; depois virao os kernels Vulkan e a distribuicao entre CPU e GPU.
+A engine le cabecalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Os decodificadores Q4_K/Q6_K, multiplicacao matriz-vetor em Q4_K/Q6_K/F16/F32 e primitivas RMSNorm, SiLU e softmax para CPU estao implementados. Tambem ha um primeiro tokenizer BPE byte-level para vocabularios GPT-2 em GGUF. Ainda nao executa inferencia completa: o tokenizer precisa de validacao contra os modelos-alvo, e RoPE, atencao, KV cache, amostragem e integracao do grafo precisam ser concluidos; depois virao os kernels Vulkan e a distribuicao entre CPU e GPU.
 
 O projeto nao depende do runtime llama.cpp. O `llama.cpp` instalado em `V:\Dev\llama` pode ser usado localmente como referencia de resultados e desempenho durante o desenvolvimento.
 
@@ -28,6 +28,9 @@ cmake --build build-gcc
 ```powershell
 & ".\build-gcc\Ynix AI Engine.exe" inspect "V:\Dev\SimplesCode\runtime\models\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf" --validate
 & ".\build-gcc\Ynix AI Engine.exe" inspect "caminho\modelo.gguf" --tensors
+& ".\build-gcc\Ynix AI Engine.exe" tokenize "caminho\modelo.gguf" "Ola mundo"
 ```
 
 O parser nao carrega os dados dos pesos para um buffer separado. Arquivos GGUF e executaveis ficam fora do controle de versao por `.gitignore`.
+
+Consulte [ROADMAP.md](ROADMAP.md) para os criterios que definem quando a engine esta completa.

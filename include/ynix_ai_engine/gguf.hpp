@@ -9,7 +9,9 @@
 
 namespace ynix_ai_engine {
 
-using MetadataValue = std::variant<std::uint64_t, double, bool, std::string>;
+using MetadataValue = std::variant<std::uint64_t, double, bool, std::string,
+                                   std::vector<std::uint64_t>, std::vector<double>,
+                                   std::vector<std::string>>;
 
 struct TensorInfo {
     std::string name;

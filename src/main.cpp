@@ -1,18 +1,36 @@
 ﻿#include "ynix_ai_engine/gguf.hpp"
 #include "ynix_ai_engine/model.hpp"
 
+#include "ynix_ai_engine/tokenizer.hpp"
+
 #include <filesystem>
 #include <iostream>
 #include <string>
 
 namespace {
 void usage() {
-    std::cout << "Ynix AI Engine 0.1 - inspetor GGUF\n"
-              << "Uso: \"Ynix AI Engine\" inspect <modelo.gguf> [--tensors|--validate]\n";
+    std::cout << "Ynix AI Engine 0.2\n"
+              << "Uso:\n"
+              << "  \"Ynix AI Engine\" inspect <modelo.gguf> [--tensors|--validate]\n"
+              << "  \"Ynix AI Engine\" tokenize <modelo.gguf> <texto>\n";
 }
 }
 
 int main(int argc, char** argv) {
+    if (argc >= 4 && std::string(argv[1]) == "tokenize") {
+        try {
+            const auto info = ynix_ai_engine::read_gguf(std::filesystem::path(argv[2]));
+            const ynix_ai_engine::GgufTokenizer tokenizer(info);
+            const auto ids = tokenizer.encode(argv[3]);
+            std::cout << "Vocabulario: " << tokenizer.vocabulary_size() << " tokens\nIDs:";
+            for (const auto id : ids) std::cout << ' ' << id;
+            std::cout << "\nTexto decodificado: " << tokenizer.decode(ids) << '\n';
+        } catch (const std::exception& error) {
+            std::cerr << "Erro: " << error.what() << '\n';
+            return 1;
+        }
+        return 0;
+    }
     if (argc < 3 || std::string(argv[1]) != "inspect") { usage(); return 2; }
     const bool show_tensors = argc > 3 && std::string(argv[3]) == "--tensors";
     const bool validate = argc > 3 && std::string(argv[3]) == "--validate";

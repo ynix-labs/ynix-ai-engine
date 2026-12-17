@@ -34,11 +34,6 @@ std::string read_string(std::istream& in) {
     return value;
 }
 
-void skip_bytes(std::istream& in, std::uint64_t count) {
-    in.seekg(static_cast<std::streamoff>(count), std::ios::cur);
-    if (!in) throw std::runtime_error("arquivo GGUF truncado ao ignorar metadado");
-}
-
 std::uint64_t type_size(ValueType type) {
     switch (type) {
     case ValueType::UInt8: case ValueType::Int8: case ValueType::Bool: return 1;
@@ -66,17 +61,40 @@ MetadataValue read_value(std::istream& in, ValueType type) {
     case ValueType::Array: {
         const auto element_type = static_cast<ValueType>(read_scalar<std::uint32_t>(in));
         const auto count = read_scalar<std::uint64_t>(in);
+        if (count > 5'000'000) throw std::runtime_error("array GGUF excede limite de 5 milhoes de itens");
         if (element_type == ValueType::String) {
-            for (std::uint64_t i = 0; i < count; ++i) (void)read_string(in);
-        } else if (element_type == ValueType::Array) {
-            throw std::runtime_error("array de arrays GGUF nao suportado");
-        } else {
-            const auto bytes = type_size(element_type);
-            if (count > std::numeric_limits<std::uint64_t>::max() / bytes)
-                throw std::runtime_error("array GGUF grande demais");
-            skip_bytes(in, count * bytes);
+            std::vector<std::string> values;
+            values.reserve(static_cast<std::size_t>(count));
+            for (std::uint64_t i = 0; i < count; ++i) values.push_back(read_string(in));
+            return values;
         }
-        return std::uint64_t{count};
+        if (element_type == ValueType::Float32 || element_type == ValueType::Float64) {
+            std::vector<double> values;
+            values.reserve(static_cast<std::size_t>(count));
+            for (std::uint64_t i = 0; i < count; ++i)
+                values.push_back(element_type == ValueType::Float32
+                    ? static_cast<double>(read_scalar<float>(in)) : read_scalar<double>(in));
+            return values;
+        }
+        if (element_type == ValueType::Array) throw std::runtime_error("array de arrays GGUF nao suportado");
+        (void)type_size(element_type);
+        std::vector<std::uint64_t> values;
+        values.reserve(static_cast<std::size_t>(count));
+        for (std::uint64_t i = 0; i < count; ++i) {
+            switch (element_type) {
+            case ValueType::UInt8: values.push_back(read_scalar<std::uint8_t>(in)); break;
+            case ValueType::Int8: values.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(read_scalar<std::int8_t>(in)))); break;
+            case ValueType::UInt16: values.push_back(read_scalar<std::uint16_t>(in)); break;
+            case ValueType::Int16: values.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(read_scalar<std::int16_t>(in)))); break;
+            case ValueType::UInt32: values.push_back(read_scalar<std::uint32_t>(in)); break;
+            case ValueType::Int32: values.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(read_scalar<std::int32_t>(in)))); break;
+            case ValueType::UInt64: values.push_back(read_scalar<std::uint64_t>(in)); break;
+            case ValueType::Int64: values.push_back(static_cast<std::uint64_t>(read_scalar<std::int64_t>(in))); break;
+            case ValueType::Bool: values.push_back(read_scalar<std::uint8_t>(in) != 0); break;
+            default: throw std::runtime_error("tipo de array GGUF nao suportado");
+            }
+        }
+        return values;
     }
     }
     throw std::runtime_error("tipo de metadado GGUF desconhecido");
@@ -148,6 +166,7 @@ std::string metadata_to_string(const MetadataValue& value) {
         using T = std::decay_t<decltype(item)>;
         if constexpr (std::is_same_v<T, std::string>) return item;
         else if constexpr (std::is_same_v<T, bool>) return item ? "true" : "false";
+        else if constexpr (requires { item.size(); }) return "[" + std::to_string(item.size()) + " itens]";
         else { std::ostringstream out; out << item; return out.str(); }
     }, value);
 }
