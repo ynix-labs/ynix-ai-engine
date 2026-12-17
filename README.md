@@ -10,7 +10,7 @@ Engine de inferencia local, iniciada como projeto C++20 independente.
 
 ## Estado
 
-A engine le cabecalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Ha um caminho incremental CPU para Qwen2/Qwen3 que compoe embeddings, projecoes, RMSNorm, SiLU, softmax, RoPE, atencao GQA, KV cache e logits de saida. O tokenizer BPE e a CLI experimental `generate` estao incluidos. Essa primeira integracao ainda precisa de validacao numerica/tokenizador e pode ser lenta na CPU; nao e uma release estavel. Sampling configuravel esta em nivel inicial; templates exatos conforme o GGUF ainda precisam ser concluidos. Vulkan e modo hibrido ainda faltam.
+A engine lê cabeçalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Há um caminho incremental CPU para Qwen2/Qwen3 que compõe embeddings, projeções, RMSNorm, SiLU, softmax, RoPE, atenção GQA, KV cache e logits de saída. O tokenizer BPE e as CLIs experimentais `generate`, `score` e `score-raw` estão incluídos. A geração greedy de quatro tokens foi comparada com `llama.cpp` nos dois modelos-alvo e coincidiu em IDs; a distribuição numérica completa, templates de conversa além dos casos cobertos e terminação em sequências longas ainda precisam de validação. A execução pode ser lenta na CPU. Vulkan e modo híbrido ainda faltam.
 
 O runtime e os kernels sao implementados neste projeto e nao carregam outra engine de inferencia.
 
@@ -27,13 +27,18 @@ cmake --build build-gcc
 
 ```powershell
 $model = Join-Path $env:USERPROFILE 'Documents\YnixCode\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf'
+$chatmlPrompt = "<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n"
 & ".\build-gcc\Ynix AI Engine.exe" inspect $model --validate
 & ".\build-gcc\Ynix AI Engine.exe" inspect "caminho\modelo.gguf" --tensors
 & ".\build-gcc\Ynix AI Engine.exe" tokenize "caminho\modelo.gguf" "Ola mundo"
 & ".\build-gcc\Ynix AI Engine.exe" generate "caminho\modelo.gguf" "Ola, quem e voce?" 16
+& ".\build-gcc\Ynix AI Engine.exe" score "caminho\modelo.gguf" "Ola" 5
+& ".\build-gcc\Ynix AI Engine.exe" score-raw "caminho\modelo.gguf" $chatmlPrompt 5 "81096,0"
 & ".\build-gcc\Ynix AI Engine.exe" diagnostics
 & ".\build-gcc\Ynix AI Engine Server.exe" --model $model --host 127.0.0.1 --port 8080
 ```
+
+`score` avalia o prompt usando o template de conversa do runtime. `score-raw` avalia o texto literal fornecido sem inserir template e pode anexar IDs de tokens gerados (`suffix_token_ids_csv`), evitando retokenizar esses IDs. Ambos imprimem os maiores logits e logprobs para diagnóstico.
 
 O parser nao carrega os dados dos pesos para um buffer separado. Arquivos GGUF e executaveis ficam fora do controle de versao por `.gitignore`.
 

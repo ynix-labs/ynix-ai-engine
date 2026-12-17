@@ -162,6 +162,13 @@ void test_chat_template_default_system_message() {
     require(custom == "<|im_start|>system\nMeu sistema<|im_end|>\n"
                       "<|im_start|>user\nOi<|im_end|>\n<|im_start|>assistant\n",
             "explicit system message did not override the template default");
+
+    ynix_ai_engine::GgufInfo qwen3_template;
+    qwen3_template.metadata.emplace_back("tokenizer.chat_template",
+        R"({%- if messages[0].role == 'system' %}{{- '<|im_start|>system\n' + messages[0].content + '<|im_end|>\n' }}{%- endif %}{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n' }}{%- endif %})");
+    const auto qwen3_prompt = ynix_ai_engine::format_chat_prompt({{"user", "Oi"}}, qwen3_template);
+    require(qwen3_prompt == "<|im_start|>user\nOi<|im_end|>\n<|im_start|>assistant\n",
+            "dynamic Qwen3 system template expression was incorrectly used as a default message");
 }
 
 struct FixtureTensor {
@@ -315,6 +322,13 @@ void test_tiny_qwen_forward(bool qwen3) {
     const auto next_logits = runtime.forward_token(1, 1);
     const auto next_best = static_cast<std::size_t>(std::distance(next_logits.begin(), std::max_element(next_logits.begin(), next_logits.end())));
     require(next_best == 1, "tiny Qwen incremental KV forward chose wrong logit");
+    const std::array<std::uint32_t, 1> suffix{1};
+    const auto sequence_logits = runtime.evaluate_raw_prompt("a", suffix);
+    runtime.reset();
+    runtime.forward_token(0, 0);
+    const auto incremental_logits = runtime.forward_token(1, 1);
+    require(sequence_logits == incremental_logits,
+            "raw prompt with token-ID suffix differs from incremental forward");
 }
 
 void test_json_unicode_round_trip() {

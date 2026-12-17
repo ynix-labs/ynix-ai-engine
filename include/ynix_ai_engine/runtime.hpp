@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <string>
 #include <random>
+#include <span>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -56,6 +58,8 @@ public:
     const GgufInfo& model_info() const noexcept { return model_.info(); }
     std::vector<float> forward_token(std::uint32_t token_id, std::size_t position);
     std::vector<float> evaluate_prompt(const std::vector<ChatMessage>& messages);
+    std::vector<float> evaluate_raw_prompt(std::string_view prompt,
+                                          std::span<const std::uint32_t> suffix_token_ids = {});
     GenerationResult generate(const std::vector<ChatMessage>& messages,
                               const GenerationOptions& options = {});
     void reset();

@@ -1,32 +1,43 @@
-# Meta de conclusao
+# Roadmap — Ynix AI Engine
 
-Consideramos a engine 100% pronta quando todos os criterios de aceite abaixo forem atendidos para os modelos GGUF Qwen3 4B Instruct 2507 Abliterated e Qwen2.5 Coder 3B Instruct Abliterated.
+## Meta da v1.0: Core de linguagem
 
-## Criterios de aceite para 100%
+A v1.0 será considerada **100% pronta** quando todos os critérios de aceite abaixo forem implementados e validados para os dois modelos-alvo:
 
-- [ ] Abrir GGUF v2/v3, validar metadados, tokenizer e limites de todos os tensores sem carregar uma segunda copia dos pesos em RAM.
-- [ ] Tokenizar e decodificar texto, bytes UTF-8, espacos, pontuacao e tokens especiais com os mesmos IDs do tokenizer de referencia.
-- [ ] Aplicar o template de conversa correto de cada modelo, incluindo BOS/EOS e terminadores de turno.
-- [ ] Executar o forward completo das arquiteturas Qwen3 e Qwen2.5: embeddings, RMSNorm, RoPE, atencao causal GQA, MLP, residuals e logits.
-- [ ] Manter KV cache incremental e gerar tokens sem recalcular todo o contexto a cada passo.
-- [ ] Implementar sampling configuravel: greedy, temperature, top-k, top-p e limites de contexto/tokens.
-- [ ] Rodar toda a inferencia na CPU com fallback correto para cada tipo de tensor presente nos dois GGUF.
-- [ ] Rodar kernels na Radeon RX 580 via Vulkan e permitir offload CPU/GPU por camada quando VRAM nao comportar o modelo/contexto escolhido.
-- [ ] Validar logits e geracao com fixtures GGUF controladas, invariantes matematicas e repeticoes deterministicas; medir velocidade e memoria nos dois modelos.
-- [ ] Ter testes automatizados de formato, quantizacao, operadores, tokenizer e geracao; compilar de forma reproduzivel no Windows.
-- [ ] Documentar CLI/API, opcoes, formatos suportados, limites conhecidos, compilacao e diagnostico.
-- [ ] Entregar `Ynix AI Engine Server.exe` somente com API HTTP, metadados GGUF organizados, seguranca de bind remoto e comportamento validado.
-- [ ] Gerar embeddings Nomic BERT GGUF com tokenizer WordPiece, encoder bidirecional e pooling validados.
-- [ ] Executar transcricao Whisper e sintese Kokoro nos arquivos de audio listados na matriz de compatibilidade.
-- [ ] Executar geracao de imagem no checkpoint safetensors DreamShaper com CLIP, UNet, scheduler e VAE.
+- `Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf`
+- `Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M.gguf`
 
-## Etapas
+## Critérios de aceite — v1.0
 
-1. **Fundacao GGUF e CPU** - parser, mapeamento, decodificadores Q4_K/Q6_K, GEMV F16/F32 e operadores RMSNorm/SiLU/softmax; falta validacao numerica.
-2. **Tokenizer e conversa** - em andamento: arrays GGUF preservados, BPE byte-level e formatacao conversacional minima no comando experimental; falta validar IDs e implementar os templates exatos dos modelos.
-3. **Forward Qwen na CPU** - em andamento: busca de embeddings, GEMV, RMSNorm, SiLU, softmax, RoPE, atencao GQA e KV cache estao compostos em um forward incremental Qwen2/Qwen3. Qwen2.5-Coder coincidiu em 4 IDs greedy no prompt curto `Oi`; Qwen3 oficial coincidiu nos 2 primeiros IDs e divergiu no terceiro. O forward ainda nao esta validado numericamente.
-4. **Validacao numerica** - em andamento: Q4_K/Q6_K foram comparados bloco a bloco com erro absoluto maximo zero e tokenizer foi comparado em casos anteriores. Logprobs do Qwen2.5 ainda divergem (`-0.0605567` Ynix, `-0.1391521` referencia); logits completos e estados intermediarios por camada ainda precisam ser comparados. Resultados detalhados em `docs/NUMERICAL_VALIDATION.md`.
-5. **Vulkan e modo hibrido** - kernels, memoria, sincronizacao e estrategia de offload para RX 580; ainda nao iniciado.
-6. **Entrega** - API, CLI de chat/geracao, documentacao, desempenho e todos os criterios de aceite completos. Ampliar para arquitetura `llama` somente depois de fechar a validacao numerica dos dois Qwen-alvo.
+- [ ] **GGUF e memória:** abrir GGUF v2/v3; validar metadados, tokenizer e limites de todos os tensores via mapeamento de memória (`mmap`), sem duplicar os pesos em RAM.
+- [ ] **Tokenizer:** tokenizar e decodificar texto, bytes UTF-8, espaços, pontuação e tokens especiais com igualdade de IDs frente ao tokenizer de referência.
+- [ ] **Templates de conversa:** aplicar o template correto de cada modelo, lido do GGUF quando disponível, incluindo BOS/EOS e terminadores de turno.
+- [ ] **Forward Qwen3 e Qwen2.5:** executar embeddings, RMSNorm, RoPE, atenção causal GQA, MLP, residuals e logits completos, incluindo QK-Norm no Qwen3 e bias em QKV no Qwen2.5.
+- [ ] **KV Cache incremental:** manter KV cache sem recalcular todo o contexto a cada passo de geração.
+- [ ] **Sampling configurável:** greedy, `temperature`, `top-k`, `top-p`, `seed` determinística e limites de contexto/tokens.
+- [ ] **Fallback CPU:** executar na CPU cada tipo de tensor presente nos dois GGUF-alvo.
+- [ ] **Vulkan e modo híbrido (RX 580):** executar kernels Vulkan e permitir offload CPU/GPU por camada quando a VRAM não comportar o modelo/contexto.
+- [ ] **Validação numérica e benchmarks:** comparar logits e estados intermediários com a referência (`docs/NUMERICAL_VALIDATION.md`), justificar tolerâncias, garantir repetibilidade greedy e registrar tokens/s de prefill/decode e pico de RAM/VRAM.
+- [ ] **Testes e build:** suíte automatizada de formato, quantização, operadores, tokenizer e geração; compilação reproduzível no Windows.
+- [ ] **Servidor HTTP (`Ynix AI Engine Server.exe`):** `GET /health`, `GET /api/tags`, `GET /v1/models`, `POST /v1/completions` e `POST /v1/chat/completions`, com streaming SSE, metadados organizados e bind seguro por padrão (`127.0.0.1`); exigir `--api-key` para bind em `0.0.0.0`.
+- [ ] **Documentação:** CLI/API, opções, formatos suportados, limites conhecidos, compilação e diagnóstico.
 
-Cada etapa concluida sera publicada em commits no repositorio `ynix-labs/ynix-ai-engine`.
+## Etapas de execução — v1.0
+
+1. **Fundação GGUF e CPU (base implementada):** parser, `mmap`, decodificadores `Q4_K`/`Q6_K`, GEMV `F16`/`F32` e operadores RMSNorm/SiLU/softmax. Critérios gerais ainda dependem da validação de ponta a ponta.
+2. **Tokenizer e conversa (em andamento):** arrays GGUF preservados e BPE byte-level comparado em casos iniciais; faltam cobertura ampla e templates/terminadores exatos.
+3. **Forward Qwen na CPU (em andamento):** caminho incremental composto; os dois modelos-alvo coincidiram nos quatro IDs greedy do prompt `Oi`. Foi corrigida a extração de template Qwen3 que confundia uma concatenação Jinja dinâmica com texto estático. Esses casos curtos não aprovam o critério completo.
+4. **Validação numérica (em andamento):** `Q4_K`/`Q6_K` comparados bloco a bloco com erro absoluto máximo `0`. A distribuição de logits do Qwen2.5 ainda diverge; comparar usando o mesmo vetor de IDs e registrar logits por etapa/camada antes de definir tolerâncias. Detalhes em `docs/NUMERICAL_VALIDATION.md`.
+5. **Vulkan e modo híbrido (pendente):** kernels `Q4_K_M` em FP32/vec4 para Polaris (RX 580), gerenciamento de VRAM, sincronização e offload por camada.
+6. **Entrega v1.0 (pendente):** streaming SSE, CLI final, documentação completa, benchmarks e validação de todos os critérios.
+
+## Roadmap pós-v1.0: expansão e multimodal
+
+Os itens abaixo não bloqueiam a v1.0 e começam após fechar a validação numérica e o backend Vulkan nos dois modelos Qwen-alvo:
+
+- [ ] **Arquiteturas LLM adicionais:** `llama` (Llama-3.2-1B, ALLaM-7B, MiniCPM5-1B), `phi3` (Phi-4-mini), `gemma3` e `qwen35`.
+- [ ] **Embeddings:** `nomic-bert` GGUF com tokenizer WordPiece, encoder bidirecional e pooling validados.
+- [ ] **Áudio:** transcrição Whisper (GGML) e síntese Kokoro (ONNX).
+- [ ] **Imagem e visão:** checkpoint safetensors DreamShaper8_LCM (CLIP, UNet, scheduler e VAE) e encoders multimodais (`mmproj`/`qwen2vl`).
+
+Cada marco estável será publicado em commits no repositório público `ynix-labs/ynix-ai-engine`.

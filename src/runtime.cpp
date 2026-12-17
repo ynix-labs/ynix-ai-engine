@@ -100,7 +100,15 @@ std::string default_system_message(const GgufInfo& model) {
         cursor = begin;
         if (finish == std::string::npos || finish == begin || expression_end == std::string::npos ||
             finish > expression_end) continue;
-        return unescape_template_literal(std::string_view(*chat_template).substr(begin, finish - begin));
+        const auto literal = std::string_view(*chat_template).substr(begin, finish - begin);
+        // Only extract a literal default. Qwen3's conditional system branch
+        // concatenates messages[0].content here; interpreting that expression
+        // as text silently changes the actual prompt sent to the model.
+        if (literal.find("messages.") != std::string_view::npos ||
+            literal.find(" + ") != std::string_view::npos ||
+            literal.find("{{") != std::string_view::npos ||
+            literal.find("{%") != std::string_view::npos) continue;
+        return unescape_template_literal(literal);
     }
     return {};
 }
@@ -259,6 +267,20 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
 std::vector<float> QwenRuntime::evaluate_prompt(const std::vector<ChatMessage>& messages) {
     reset();
     const auto prompt_ids = tokenizer_.encode(format_chat_prompt(messages, model_.info()));
+    if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
+    if (prompt_ids.size() > config_.context_length)
+        throw std::out_of_range("prompt excede contexto configurado");
+    std::vector<float> logits;
+    for (std::size_t position = 0; position < prompt_ids.size(); ++position)
+        logits = forward_token(prompt_ids[position], position);
+    return logits;
+}
+
+std::vector<float> QwenRuntime::evaluate_raw_prompt(std::string_view prompt,
+                                                   std::span<const std::uint32_t> suffix_token_ids) {
+    reset();
+    auto prompt_ids = tokenizer_.encode(prompt);
+    prompt_ids.insert(prompt_ids.end(), suffix_token_ids.begin(), suffix_token_ids.end());
     if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
     if (prompt_ids.size() > config_.context_length)
         throw std::out_of_range("prompt excede contexto configurado");

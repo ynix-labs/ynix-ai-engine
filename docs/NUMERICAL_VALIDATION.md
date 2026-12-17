@@ -1,39 +1,50 @@
-# Validacao numerica de referencia
+# Validação numérica de referência
 
-Este registro acompanha comparacoes reproduziveis do runtime CPU com `llama.cpp` usado apenas como oraculo local de desenvolvimento. A engine nao depende do llama.cpp para executar modelos.
+Este registro acompanha comparações do runtime CPU com `llama.cpp`, usado apenas como referência local de desenvolvimento. A engine não depende do llama.cpp para executar modelos.
 
-## Ambiente e procedimento
+## Procedimento
 
 - Modelos GGUF locais em `V:\Dev\local-ai-assistant\models\language`.
-- Referencia: `llama-server` local, CPU (`-ngl 0`), greedy (`temperature=0`), sem penalidade de repeticao.
-- Prompt do caso Qwen3: `<|im_start|>user\nOi<|im_end|>\n<|im_start|>assistant\n`.
-- A sequencia foi comparada pelo endpoint `/completion`, que retorna IDs de tokens e evita transformacoes do endpoint de chat.
+- Referência: `llama-server` local, CPU (`-ngl 0`), greedy (`temperature=0`), sem penalidade de repetição.
+- Para isolar o template, os prompts de geração foram enviados pelo endpoint `/completion` como ChatML literal e as sequências foram comparadas por ID.
+- Os metadados `rms_norm_eps` e `rope_freq_base` são lidos diretamente dos GGUFs.
 
 ## Resultados
 
-| Modelo | Prompt | Ynix IDs | Referencia IDs | Resultado |
+| Modelo | Prompt | IDs Ynix | IDs llama.cpp | Resultado |
 | --- | --- | --- | --- | --- |
-| Qwen2.5-Coder-3B Instruct Abliterated Q4_K_M | conversa `Oi`, incluindo system default do GGUF | `42719 1953 0 45674` | `42719 1953 0 45674` | 4 IDs greedy iguais; texto `Olá! Como` |
-| Qwen3-4B Instruct-2507 Q4_K_M | prompt ChatML literal acima | `81096 0 45674 1133` | `81096 0 26525 232` | primeiros 2 IDs iguais; divergencia a partir do terceiro |
+| Huihui-Qwen3-4B-Instruct-2507-Abliterated Q4_K_M | `Oi`, prompt ChatML literal | `81096 0 26525 232` | `81096 0 26525 232` | 4 IDs greedy iguais; texto `Oi! 😊` |
+| Qwen3-4B-Instruct-2507 Q4_K_M | `Oi`, prompt ChatML literal | `81096 0 26525 232` | `81096 0 26525 232` | 4 IDs greedy iguais; texto `Oi! 😊` |
+| Qwen2.5-Coder-3B-Instruct-Abliterated Q4_K_M | `Oi`, template do modelo | `42719 1953 0 45674` | `42719 1953 0 45674` | 4 IDs greedy iguais; texto `Olá! Como` |
 
-Para o Qwen3, repetir a referencia com uma thread (`llama-server -t 1`) produziu os mesmos IDs `81096 0 26525 232`. Isso descarta a contagem de threads como causa observada neste caso, mas nao identifica a origem da divergencia numerica.
+### Correção do template Qwen3
+
+O extrator de mensagem padrão identificava um trecho de concatenação Jinja (`messages[0].content`) como se fosse texto estático. A CLI acabava avaliando um prompt diferente do endpoint de referência. O extrator agora aceita somente texto literal e ignora essa expressão dinâmica. Um teste automatizado cobre esse caso. Após a correção, a sequência greedy de quatro IDs coincide nos dois arquivos Qwen3 acima.
 
 ## Logits e metadados
 
-No Qwen2.5, a pontuacao do proximo token no prompt `Oi` foi `token_id=42719` nos dois runtimes. O Ynix reportou logprob `-0.0605567`, enquanto a referencia do endpoint de chat reportou `-0.1391521`. O token greedy coincide, mas a distribuicao ainda nao foi validada. O endpoint de chat da referencia tambem informa 30 tokens de prompt; esse dado, sozinho, nao prova que o vetor de IDs de entrada seja igual ao do Ynix.
+Os IDs do prompt `Oi` foram comparados antes do score; os vetores de entrada correspondem e têm 9 tokens no Qwen3 e 30 no Qwen2.5. As cinco maiores logprobs são:
 
-Os metadados lidos diretamente dos GGUFs foram:
+| Modelo | ID | Logprob Ynix | Logprob referência |
+| --- | ---: | ---: | ---: |
+| Huihui Qwen3 | 81096 | `-0.050627` | `-0.034825` |
+| Huihui Qwen3 | 42719 | `-3.010954` | `-3.378079` |
+| Qwen2.5-Coder | 42719 | `-0.139399` | `-0.139152` |
+| Qwen2.5-Coder | 81096 | `-2.354574` | `-2.276786` |
+| Qwen2.5-Coder | 9707 | `-3.759442` | `-4.105197` |
+
+O antigo valor Qwen2.5 `-0.060557` foi produzido pelo prompt incorreto antes da correção do extrator de template. Com a entrada corrigida, a logprob do token líder fica a cerca de `0.000247` da referência; outros candidatos ainda apresentam diferenças maiores. No Qwen3, a logprob do líder difere cerca de `0.015802`. A comparação numérica permanece aberta até que a distribuição completa, estados intermediários e tolerâncias sejam validados.
 
 | Modelo | `rms_norm_eps` | `rope_freq_base` | Bias Q/K/V |
 | --- | ---: | ---: | --- |
 | Qwen2.5-Coder-3B | `1e-6` | `1e6` | presentes |
 | Qwen3-4B Instruct-2507 | `1e-6` | `5e6` | ausentes; QK-Norm presente |
 
-Os valores sao carregados dos metadados GGUF no runtime. A execucao do forward Qwen3 continua incompleta como validacao: coincidencia de dois tokens nao basta para aprovar logits ou a sequencia.
+A igualdade dos IDs gerados em um prompt curto não aprova o forward completo nem substitui a comparação dos logits. O critério de validação numérica permanece aberto.
 
-## Proximas verificacoes
+## Próximas verificações
 
-1. Expor uma forma de registrar logits por etapa de geracao e comparar o vetor completo, com identificacao exata do prompt tokenizado.
-2. Comparar estados intermediarios por camada no Qwen3 para localizar a primeira divergencia.
-3. Repetir prompts curtos e longos nos dois Qwen antes de ampliar suporte arquitetural.
-4. Depois de fechar esses casos, iniciar a arquitetura `llama` com o `Llama-3.2-1B-Instruct-Q4_K_M` local.
+1. Comparar a distribuição completa do próximo token nos dois Qwen, não somente os cinco maiores candidatos.
+2. Registrar logits por etapa de geração e por camada para estabelecer tolerâncias numéricas reproduzíveis.
+3. Repetir as comparações dos dois modelos-alvo em prompts curtos e longos, incluindo terminadores e limite de contexto.
+4. Só depois de fechar o core Qwen, iniciar a arquitetura `llama` da etapa pós-v1.0.

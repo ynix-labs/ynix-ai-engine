@@ -14,24 +14,25 @@ Os 14 arquivos de `models/language` passaram por `inspect --validate`: GGUF v3 r
 | gemma-3-4b-it-Q4_K_M | gemma3 | validado, 444 tensores | nao suportada | implementar Gemma 3 |
 | Holo1.5-3B.mmproj-Q8_0 | clip | validado, 519 tensores | nao e modelo textual independente | implementar encoder visual e ligacao multimodal |
 | Holo1.5-3B.Q4_K_M | qwen2vl | validado, 435 tensores | nao suportada | implementar Qwen2-VL e imagens |
-| Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M | qwen3 | validado, 398 tensores | geracao curta comparada | primeiro token e texto greedy de 4 tokens conferidos; concluir logits, sequencias maiores e terminadores |
+| Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M | qwen3 | validado, 398 tensores | geracao curta comparada | IDs greedy dos quatro primeiros tokens iguais à referência; validar distribuição dos logits, sequências maiores e terminadores |
 | Llama-3.2-1B-Instruct-Q4_K_M | llama | validado, 147 tensores | nao suportada | implementar arquitetura Llama |
 | MiniCPM5-1B-Q4_K_M | llama | validado, 219 tensores | nao suportada | metadado GGUF declara llama; validar mapeamento da variante MiniCPM5 e arquitetura |
 | Phi-4-mini-instruct-Q4_K_M | phi3 | validado, 196 tensores | nao suportada | implementar Phi-3/Phi-4-mini |
-| Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M | qwen2 | validado, 434 tensores | geracao curta comparada | primeiro token greedy confere; concluir logits, sequencias maiores e terminadores |
-| Qwen3-4B-Instruct-2507-Q4_K_M | qwen3 | validado, 398 tensores | forward reconhecido | ainda falta teste de geracao dedicado |
+| Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M | qwen2 | validado, 434 tensores | geracao curta comparada | IDs greedy dos quatro primeiros tokens iguais à referência; validar distribuição dos logits, sequências maiores e terminadores |
+| Qwen3-4B-Instruct-2507-Q4_K_M | qwen3 | validado, 398 tensores | geracao curta comparada | IDs greedy dos quatro primeiros tokens iguais à referência; validar distribuição dos logits e sequências maiores |
 | Qwen3.5-4B-Q4_K_M | qwen35 | validado, 426 tensores | nao suportada | implementar arquitetura Qwen3.5 |
 | Qwen3.5-4B.mmproj-F16 | clip | validado, 298 tensores | nao e modelo textual independente | implementar encoder visual e ligacao multimodal |
 
 ### Validacoes numericas atuais
 
-- Tokenizer: IDs iguais ao `llama-tokenize` nos dois alvos para texto ASCII, acentuacao/emoji, token especial e prompt ChatML completo.
-- Q4_K/Q6_K: 1.012 blocos reais de cada GGUF alvo comparados com os decodificadores exportados do runtime de referencia; erro absoluto maximo observado `0` nos valores float decodificados.
-- Qwen3 4B Huihui, prompt `Oi`: token lider `81096` (`Oi`) em ambas; logprob Ynix `-0,05063`, referencia `-0,03483`. A geracao greedy de quatro tokens produziu o mesmo texto `Oi! 😊`.
-- Qwen2.5 Coder 3B, prompt `Oi`: token lider `42719` (`Ol`) em ambas; logprob Ynix `-0,06056`, referencia `-0,13915`. A primeira parte gerada pela CLI e pelo endpoint de chat foi `Ol`.
-- Suite `core`: passou depois da correcao de FP16 subnormal, arrays assinados GGUF e template de sistema padrao do Qwen2.5.
+- Tokenizer: IDs comparados aos da referência em texto ASCII, acentuação/emoji, tokens especiais e prompts ChatML nos modelos Qwen.
+- Q4_K/Q6_K: 1.012 blocos reais de cada GGUF-alvo comparados com decodificadores da referência; erro absoluto máximo observado `0` nos valores float decodificados.
+- Templates: corrigida a interpretação de concatenação Jinja dinâmica como system prompt literal no Qwen3; há teste de regressão. O system default estático do Qwen2.5 continua aplicado.
+- Qwen3 Huihui, prompt `Oi`: 4 IDs greedy iguais à referência (`81096 0 26525 232`). Logprob do token líder Ynix `-0,050627`, referência `-0,034825`.
+- Qwen2.5 Coder 3B, prompt `Oi`: 4 IDs greedy iguais à referência (`42719 1953 0 45674`). Logprob do token líder Ynix `-0,139399`, referência `-0,139152`.
+- Suite `core`: passou após a correção do extrator dinâmico do template, além das correções anteriores de FP16 subnormal e metadados GGUF assinados.
 
-As diferencas numericas de logprob ainda precisam de tolerancias justificadas e comparacoes de logits em mais prompts. Esses resultados nao certificam a compatibilidade integral dos modelos.
+As diferenças nas logprobs dos candidatos abaixo do líder ainda precisam de tolerâncias justificadas e comparações em mais prompts. Esses resultados não certificam a compatibilidade integral dos modelos.
 
 ## Embeddings, audio e imagem
 
