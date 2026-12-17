@@ -1,0 +1,27 @@
+# Local builds and generated binaries
+build*/
+out*/
+*.exe
+*.dll
+*.obj
+*.o
+*.pdb
+*.lib
+
+# Model weights and local data
+*.gguf
+*.safetensors
+*.pt
+*.pth
+*.bin
+models/
+
+# Local configuration and editor state
+.env
+.env.*
+!.env.example
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo

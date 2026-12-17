@@ -1,0 +1,17 @@
+#pragma once
+
+#include "ynix_ai_engine/gguf.hpp"
+
+#include <cstddef>
+#include <span>
+#include <vector>
+
+namespace ynix_ai_engine {
+
+// Matrix-vector multiply for quantized GGUF tensors with dimensions [K, M].
+// Supports Q4_K and Q6_K and decodes one 256-weight block at a time.
+std::vector<float> cpu_matvec(const TensorInfo& tensor,
+                              std::span<const std::byte> weights,
+                              std::span<const float> input);
+
+} // namespace ynix_ai_engine
