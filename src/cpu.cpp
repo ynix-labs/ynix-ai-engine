@@ -2,10 +2,40 @@
 #include "ynix_ai_engine/quant.hpp"
 
 #include <array>
+#include <bit>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 
 namespace ynix_ai_engine {
+namespace {
+
+std::uint32_t read_u32(std::span<const std::byte> data, std::size_t offset) {
+    return std::to_integer<std::uint32_t>(data[offset]) |
+           (std::to_integer<std::uint32_t>(data[offset + 1]) << 8) |
+           (std::to_integer<std::uint32_t>(data[offset + 2]) << 16) |
+           (std::to_integer<std::uint32_t>(data[offset + 3]) << 24);
+}
+
+float half_to_float(std::uint16_t bits) {
+    const std::uint32_t sign = static_cast<std::uint32_t>(bits & 0x8000u) << 16;
+    std::uint32_t exponent = (bits >> 10) & 0x1fu;
+    std::uint32_t mantissa = bits & 0x3ffu;
+    std::uint32_t value{};
+    if (exponent == 0) {
+        if (mantissa == 0) value = sign;
+        else {
+            int shift = 0;
+            while ((mantissa & 0x400u) == 0) { mantissa <<= 1; ++shift; }
+            mantissa &= 0x3ffu;
+            value = sign | (static_cast<std::uint32_t>(127 - 15 - shift) << 23) | (mantissa << 13);
+        }
+    } else if (exponent == 0x1f) value = sign | 0x7f800000u | (mantissa << 13);
+    else value = sign | ((exponent + 112u) << 23) | (mantissa << 13);
+    return std::bit_cast<float>(value);
+}
+
+} // namespace
 
 std::vector<float> cpu_matvec(const TensorInfo& tensor,
                               std::span<const std::byte> weights,
@@ -22,32 +52,50 @@ std::vector<float> cpu_matvec(const TensorInfo& tensor,
     }
     if (width != input.size())
         throw std::invalid_argument("tamanho do vetor nao corresponde a dimensao K: " + tensor.name);
-    if (width % 256 != 0)
-        throw std::invalid_argument("K precisa ser multiplo de 256 para Q4_K/Q6_K: " + tensor.name);
-    if (tensor.type != 12 && tensor.type != 14)
-        throw std::invalid_argument("matvec CPU ainda suporta somente Q4_K e Q6_K; recebido " + tensor_type_name(tensor.type));
-
-    const auto block_bytes = tensor.type == 12 ? std::size_t{144} : std::size_t{210};
-    const auto blocks_per_row = static_cast<std::size_t>(width / 256);
-    if (rows > static_cast<std::uint64_t>(weights.size()) / (blocks_per_row * block_bytes))
+    std::size_t bytes_per_row{};
+    std::size_t blocks_per_row{};
+    std::size_t block_bytes{};
+    if (tensor.type == 12 || tensor.type == 14) {
+        if (width % 256 != 0)
+            throw std::invalid_argument("K precisa ser multiplo de 256 para Q4_K/Q6_K: " + tensor.name);
+        block_bytes = tensor.type == 12 ? 144 : 210;
+        blocks_per_row = static_cast<std::size_t>(width / 256);
+        bytes_per_row = blocks_per_row * block_bytes;
+    } else if (tensor.type == 0 || tensor.type == 1) {
+        const auto scalar_bytes = tensor.type == 0 ? std::size_t{4} : std::size_t{2};
+        if (width > std::numeric_limits<std::size_t>::max() / scalar_bytes)
+            throw std::invalid_argument("linha de tensor excede limite: " + tensor.name);
+        bytes_per_row = static_cast<std::size_t>(width) * scalar_bytes;
+    } else {
+        throw std::invalid_argument("matvec CPU ainda nao suporta o tipo " + tensor_type_name(tensor.type));
+    }
+    if (bytes_per_row != 0 && rows > static_cast<std::uint64_t>(weights.size() / bytes_per_row))
         throw std::invalid_argument("buffer de pesos menor que o tensor: " + tensor.name);
 
     std::vector<float> output(static_cast<std::size_t>(rows), 0.0f);
     std::array<float, 256> decoded{};
     for (std::size_t row = 0; row < output.size(); ++row) {
         float sum = 0.0f;
-        const auto row_offset = row * blocks_per_row * block_bytes;
-        for (std::size_t block = 0; block < blocks_per_row; ++block) {
-            const auto offset = row_offset + block * block_bytes;
-            const auto quant_block = weights.subspan(offset, block_bytes);
-            if (tensor.type == 12)
-                dequantize_q4_k(quant_block, decoded);
-            else
-                dequantize_q6_k(quant_block, decoded);
-
-            const auto input_offset = block * 256;
-            for (std::size_t i = 0; i < 256; ++i)
-                sum += decoded[i] * input[input_offset + i];
+        const auto row_offset = row * bytes_per_row;
+        if (tensor.type == 12 || tensor.type == 14) {
+            for (std::size_t block = 0; block < blocks_per_row; ++block) {
+                const auto offset = row_offset + block * block_bytes;
+                const auto quant_block = weights.subspan(offset, block_bytes);
+                if (tensor.type == 12) dequantize_q4_k(quant_block, decoded);
+                else dequantize_q6_k(quant_block, decoded);
+                const auto input_offset = block * 256;
+                for (std::size_t i = 0; i < 256; ++i) sum += decoded[i] * input[input_offset + i];
+            }
+        } else if (tensor.type == 0) {
+            for (std::size_t i = 0; i < input.size(); ++i)
+                sum += std::bit_cast<float>(read_u32(weights, row_offset + i * 4)) * input[i];
+        } else {
+            for (std::size_t i = 0; i < input.size(); ++i) {
+                const auto offset = row_offset + i * 2;
+                const auto bits = static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(weights[offset])) |
+                                  static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(weights[offset + 1]) << 8);
+                sum += half_to_float(bits) * input[i];
+            }
         }
         output[row] = sum;
     }

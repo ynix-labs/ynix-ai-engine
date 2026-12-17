@@ -10,7 +10,7 @@ Engine de inferencia local, iniciada como projeto C++20 independente.
 
 ## Estado
 
-A engine le cabecalhos GGUF, indexa tensores e mapeia os pesos no espaco de enderecamento virtual, sem copiar o arquivo inteiro para outro buffer de RAM. Os decodificadores Q4_K e Q6_K e um primeiro kernel CPU de multiplicacao matriz-vetor estao implementados. Ainda nao executa inferencia completa: tokenizer, outras operacoes do grafo Qwen, KV cache e amostragem ainda precisam ser integrados; depois virao os kernels Vulkan e a distribuicao entre CPU e GPU.
+A engine le cabecalhos GGUF, indexa tensores e mapeia os pesos no espaco de enderecamento virtual, sem copiar o arquivo inteiro para outro buffer de RAM. Os decodificadores Q4_K/Q6_K, multiplicacao matriz-vetor em Q4_K/Q6_K/F16/F32 e primitivas RMSNorm, SiLU e softmax para CPU estao implementados. Ainda nao executa inferencia completa: tokenizer, RoPE, atencao, KV cache e amostragem precisam ser integrados; depois virao os kernels Vulkan e a distribuicao entre CPU e GPU.
 
 O projeto nao depende do runtime llama.cpp. O `llama.cpp` instalado em `V:\Dev\llama` pode ser usado localmente como referencia de resultados e desempenho durante o desenvolvimento.
 
