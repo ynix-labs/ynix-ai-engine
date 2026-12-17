@@ -1,0 +1,289 @@
+#include "ynix_ai_engine/cpu.hpp"
+#include "ynix_ai_engine/ops.hpp"
+#include "ynix_ai_engine/quant.hpp"
+#include "ynix_ai_engine/tokenizer.hpp"
+#include "ynix_ai_engine/runtime.hpp"
+#include "ynix_ai_engine/json.hpp"
+
+#include <array>
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace {
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+void near(float actual, float expected, float tolerance, const char* message) {
+    if (std::abs(actual - expected) > tolerance) throw std::runtime_error(message);
+}
+
+void test_q4_k_decode() {
+    std::array<std::byte, 144> block{};
+    block[1] = std::byte{0x3c}; // d = 1 in FP16
+    block[4] = std::byte{1};
+    block[5] = std::byte{1};
+    block[16] = std::byte{0x21};
+    std::array<float, 256> output{};
+    ynix_ai_engine::dequantize_q4_k(block, output);
+    near(output[0], 1.0f, 1e-6f, "Q4_K low nibble/group mapping incorrect");
+    near(output[32], 2.0f, 1e-6f, "Q4_K high nibble/group mapping incorrect");
+    near(output[64], 0.0f, 1e-6f, "Q4_K unused group should decode to zero");
+}
+
+void test_q6_k_decode() {
+    std::array<std::byte, 210> block{};
+    block[0] = std::byte{1};
+    block[192] = std::byte{1};
+    block[208] = std::byte{0};
+    block[209] = std::byte{0x3c}; // d = 1 in FP16
+    std::array<float, 256> output{};
+    ynix_ai_engine::dequantize_q6_k(block, output);
+    near(output[0], -31.0f, 1e-6f, "Q6_K low quant extraction incorrect");
+    near(output[1], -32.0f, 1e-6f, "Q6_K signed quant offset incorrect");
+}
+
+void test_cpu_matvec_f32() {
+    const std::array<float, 4> raw{1, 2, 3, 4};
+    std::array<std::byte, sizeof(raw)> bytes{};
+    std::memcpy(bytes.data(), raw.data(), sizeof(raw));
+    const ynix_ai_engine::TensorInfo tensor{"dense", {2, 2}, 0, 0};
+    const std::array<float, 2> input{5, 6};
+    const auto output = ynix_ai_engine::cpu_matvec(tensor, bytes, input);
+    near(output[0], 17, 1e-6f, "F32 matvec row zero incorrect");
+    near(output[1], 39, 1e-6f, "F32 matvec row one incorrect");
+}
+
+void test_transformer_ops() {
+    std::array<float, 2> normalized{3, 4};
+    const std::array<float, 2> weights{1, 1};
+    ynix_ai_engine::cpu_rms_norm(normalized, weights, 1e-6f);
+    near(normalized[0], 0.848528f, 1e-5f, "RMSNorm first component incorrect");
+    near(normalized[1], 1.131371f, 1e-5f, "RMSNorm second component incorrect");
+
+    std::array<float, 3> softmax{0, 0, 0};
+    ynix_ai_engine::cpu_softmax(softmax);
+    for (const float value : softmax) near(value, 1.0f / 3.0f, 1e-6f, "softmax normalization incorrect");
+
+    std::array<float, 2> rope{1, 0};
+    ynix_ai_engine::cpu_rope(rope, 1, 2, 1, 1.0f);
+    near(rope[0], std::cos(1.0f), 1e-6f, "RoPE cosine component incorrect");
+    near(rope[1], std::sin(1.0f), 1e-6f, "RoPE sine component incorrect");
+}
+
+void test_gqa_kv_cache() {
+    ynix_ai_engine::CpuKvCache cache(1, 4, 2, 1, 2);
+    const std::array<float, 4> q{1, 0, 0, 1};
+    const std::array<float, 2> k{1, 0};
+    const std::array<float, 2> v{5, 6};
+    std::array<float, 4> output{};
+    cache.append_and_attend(0, 0, q, k, v, output);
+    near(output[0], 5, 1e-6f, "GQA single-token attention incorrect");
+    near(output[3], 6, 1e-6f, "GQA head sharing incorrect");
+    require(cache.context_length(0) == 1, "KV cache length was not advanced");
+}
+
+void test_tokenizer_special_tokens() {
+    ynix_ai_engine::GgufInfo model;
+    model.metadata.emplace_back("tokenizer.ggml.tokens", std::vector<std::string>{"a", "<|im_start|>"});
+    model.metadata.emplace_back("tokenizer.ggml.merges", std::vector<std::string>{});
+    model.metadata.emplace_back("tokenizer.ggml.token_type", std::vector<std::uint64_t>{1, 3});
+    const ynix_ai_engine::GgufTokenizer tokenizer(model);
+    const auto ids = tokenizer.encode("a<|im_start|>");
+    require(ids == std::vector<std::uint32_t>{0, 1}, "tokenizer special-token recognition incorrect");
+    require(tokenizer.decode(ids) == "a<|im_start|>", "tokenizer round trip incorrect");
+}
+
+void test_tokenizer_utf8_byte_bpe() {
+    const std::string mapped_c3 = "\xC3\x83";
+    const std::string mapped_a1 = "\xC2\xA1";
+    const std::string mapped_a_acute = mapped_c3 + mapped_a1;
+    ynix_ai_engine::GgufInfo model;
+    model.metadata.emplace_back("tokenizer.ggml.tokens",
+        std::vector<std::string>{mapped_c3, mapped_a1, mapped_a_acute});
+    model.metadata.emplace_back("tokenizer.ggml.merges", std::vector<std::string>{mapped_c3 + " " + mapped_a1});
+    model.metadata.emplace_back("tokenizer.ggml.token_type", std::vector<std::uint64_t>{1, 1, 1});
+    const ynix_ai_engine::GgufTokenizer tokenizer(model);
+    const auto ids = tokenizer.encode("\xC3\xA1");
+    require(ids == std::vector<std::uint32_t>{2}, "UTF-8 byte-level BPE merge incorrect");
+    require(tokenizer.decode(ids) == "\xC3\xA1", "UTF-8 byte-level BPE round trip incorrect");
+}
+
+struct FixtureTensor {
+    std::string name;
+    std::vector<std::uint64_t> dimensions;
+    std::vector<std::byte> data;
+    std::uint64_t offset{};
+};
+
+void append_u32(std::vector<std::byte>& out, std::uint32_t value) {
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::byte>((value >> (i * 8)) & 0xff));
+}
+
+void append_u64(std::vector<std::byte>& out, std::uint64_t value) {
+    for (int i = 0; i < 8; ++i) out.push_back(static_cast<std::byte>((value >> (i * 8)) & 0xff));
+}
+
+void append_string(std::vector<std::byte>& out, const std::string& value) {
+    append_u64(out, value.size());
+    for (const unsigned char byte : value) out.push_back(static_cast<std::byte>(byte));
+}
+
+std::vector<std::byte> make_header(const std::string& architecture,
+                                   const std::vector<FixtureTensor>& tensors) {
+    std::vector<std::byte> out;
+    for (const char c : std::string("GGUF")) out.push_back(static_cast<std::byte>(c));
+    append_u32(out, 3);
+    append_u64(out, tensors.size());
+    append_u64(out, 14);
+
+    append_string(out, "general.architecture"); append_u32(out, 8); append_string(out, architecture);
+    append_string(out, architecture + ".embedding_length"); append_u32(out, 4); append_u32(out, 4);
+    append_string(out, architecture + ".block_count"); append_u32(out, 4); append_u32(out, 1);
+    append_string(out, architecture + ".attention.head_count"); append_u32(out, 4); append_u32(out, 2);
+    append_string(out, architecture + ".attention.head_count_kv"); append_u32(out, 4); append_u32(out, 1);
+    append_string(out, architecture + ".context_length"); append_u32(out, 4); append_u32(out, 8);
+    append_string(out, architecture + ".rope.freq_base"); append_u32(out, 6);
+    append_u32(out, std::bit_cast<std::uint32_t>(10000.0f));
+    append_string(out, architecture + ".attention.layer_norm_rms_epsilon"); append_u32(out, 6);
+    append_u32(out, std::bit_cast<std::uint32_t>(1e-5f));
+    append_string(out, "general.alignment"); append_u32(out, 4); append_u32(out, 32);
+    append_string(out, "tokenizer.ggml.tokens"); append_u32(out, 9); append_u32(out, 8); append_u64(out, 4);
+    for (const auto& token : {std::string("a"), std::string("b"), std::string("c"), std::string("d")}) append_string(out, token);
+    append_string(out, "tokenizer.ggml.merges"); append_u32(out, 9); append_u32(out, 8); append_u64(out, 0);
+    append_string(out, "tokenizer.ggml.token_type"); append_u32(out, 9); append_u32(out, 4); append_u64(out, 4);
+    for (int i = 0; i < 4; ++i) append_u32(out, 1);
+    append_string(out, "tokenizer.ggml.bos_token_id"); append_u32(out, 4); append_u32(out, 0);
+    append_string(out, "tokenizer.ggml.eos_token_id"); append_u32(out, 4); append_u32(out, 3);
+
+    for (const auto& tensor : tensors) {
+        append_string(out, tensor.name);
+        append_u32(out, static_cast<std::uint32_t>(tensor.dimensions.size()));
+        for (const auto dim : tensor.dimensions) append_u64(out, dim);
+        append_u32(out, 0); // F32
+        append_u64(out, tensor.offset);
+    }
+    return out;
+}
+
+FixtureTensor make_f32_tensor(std::string name, std::vector<std::uint64_t> dimensions, bool identity = false, bool ones = false) {
+    std::uint64_t count = 1;
+    for (const auto dimension : dimensions) count *= dimension;
+    std::vector<float> values(static_cast<std::size_t>(count), 0.0f);
+    if (identity && dimensions.size() == 2) {
+        for (std::size_t row = 0; row < dimensions[1]; ++row)
+            for (std::size_t col = 0; col < dimensions[0]; ++col)
+                values[row * dimensions[0] + col] = row == col ? 1.0f : 0.0f;
+    }
+    if (ones) std::fill(values.begin(), values.end(), 1.0f);
+    FixtureTensor tensor{std::move(name), std::move(dimensions), std::vector<std::byte>(values.size() * sizeof(float)), 0};
+    std::memcpy(tensor.data.data(), values.data(), tensor.data.size());
+    return tensor;
+}
+
+std::vector<FixtureTensor> make_qwen_fixture_tensors(bool qwen3) {
+    std::vector<FixtureTensor> tensors;
+    tensors.push_back(make_f32_tensor("token_embd.weight", {4, 4}, true));
+    tensors.push_back(make_f32_tensor("output.weight", {4, 4}, true));
+    tensors.push_back(make_f32_tensor("output_norm.weight", {4}, false, true));
+    tensors.push_back(make_f32_tensor("blk.0.attn_norm.weight", {4}, false, true));
+    tensors.push_back(make_f32_tensor("blk.0.attn_q.weight", {4, 4}));
+    tensors.push_back(make_f32_tensor("blk.0.attn_k.weight", {4, 2}));
+    tensors.push_back(make_f32_tensor("blk.0.attn_v.weight", {4, 2}));
+    tensors.push_back(make_f32_tensor("blk.0.attn_output.weight", {4, 4}));
+    if (qwen3) {
+        tensors.push_back(make_f32_tensor("blk.0.attn_q_norm.weight", {2}, false, true));
+        tensors.push_back(make_f32_tensor("blk.0.attn_k_norm.weight", {2}, false, true));
+    }
+    tensors.push_back(make_f32_tensor("blk.0.ffn_norm.weight", {4}, false, true));
+    tensors.push_back(make_f32_tensor("blk.0.ffn_gate.weight", {4, 4}));
+    tensors.push_back(make_f32_tensor("blk.0.ffn_up.weight", {4, 4}));
+    tensors.push_back(make_f32_tensor("blk.0.ffn_down.weight", {4, 4}));
+    return tensors;
+}
+
+class TemporaryModel {
+public:
+    explicit TemporaryModel(bool qwen3) {
+        const std::string architecture = qwen3 ? "qwen3" : "qwen2";
+        auto tensors = make_qwen_fixture_tensors(qwen3);
+        std::vector<std::byte> blob;
+        for (auto& tensor : tensors) {
+            const auto padding = (32 - blob.size() % 32) % 32;
+            blob.insert(blob.end(), padding, std::byte{0});
+            tensor.offset = blob.size();
+            blob.insert(blob.end(), tensor.data.begin(), tensor.data.end());
+        }
+        auto header = make_header(architecture, tensors);
+        const auto data_start = (header.size() + 31) & ~std::size_t{31};
+        header = make_header(architecture, tensors);
+        require(header.size() <= data_start, "GGUF fixture header unexpectedly changed size");
+        path_ = std::filesystem::temp_directory_path() / (architecture + "_ynix_cpu_fixture.gguf");
+        std::ofstream file(path_, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
+        const std::vector<std::byte> padding(data_start - header.size(), std::byte{0});
+        file.write(reinterpret_cast<const char*>(padding.data()), static_cast<std::streamsize>(padding.size()));
+        file.write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
+        if (!file) throw std::runtime_error("failed to write temporary GGUF fixture");
+    }
+    ~TemporaryModel() { std::error_code ec; std::filesystem::remove(path_, ec); }
+    const std::filesystem::path& path() const { return path_; }
+private:
+    std::filesystem::path path_;
+};
+
+void test_tiny_qwen_forward(bool qwen3) {
+    TemporaryModel fixture(qwen3);
+    ynix_ai_engine::QwenRuntime runtime(fixture.path(), 8);
+    const auto logits = runtime.forward_token(0, 0);
+    require(logits.size() == 4, "tiny Qwen forward returned wrong vocabulary width");
+    const auto best = static_cast<std::size_t>(std::distance(logits.begin(), std::max_element(logits.begin(), logits.end())));
+    require(best == 0, "tiny Qwen forward chose wrong identity-embedding logit");
+    const auto next_logits = runtime.forward_token(1, 1);
+    const auto next_best = static_cast<std::size_t>(std::distance(next_logits.begin(), std::max_element(next_logits.begin(), next_logits.end())));
+    require(next_best == 1, "tiny Qwen incremental KV forward chose wrong logit");
+}
+
+void test_json_unicode_round_trip() {
+    const auto value = ynix_ai_engine::parse_json(R"({"prompt":"Ol\u00e1 \uD83D\uDE0A","max_tokens":2})");
+    const auto* prompt = value.find("prompt");
+    const auto* count = value.find("max_tokens");
+    const std::string expected = "Ol\xC3\xA1 \xF0\x9F\x98\x8A";
+    require(prompt && prompt->string() && *prompt->string() == expected, "JSON Unicode escape decoding failed");
+    require(count && count->number() && *count->number() == 2, "JSON number parsing failed");
+    const auto serialized = ynix_ai_engine::serialize_json(value);
+    const auto reparsed = ynix_ai_engine::parse_json(serialized);
+    require(reparsed.find("prompt") && *reparsed.find("prompt")->string() == *prompt->string(),
+            "JSON serialization round trip failed");
+}
+
+} // namespace
+
+int main() {
+    try {
+        test_q4_k_decode();
+        test_q6_k_decode();
+        test_cpu_matvec_f32();
+        test_transformer_ops();
+        test_gqa_kv_cache();
+        test_tokenizer_special_tokens();
+        test_tokenizer_utf8_byte_bpe();
+        test_tiny_qwen_forward(false);
+        test_tiny_qwen_forward(true);
+        test_json_unicode_round_trip();
+        std::cout << "All core tests passed.\n";
+    } catch (const std::exception& error) {
+        std::cerr << "Core test failure: " << error.what() << '\n';
+        return 1;
+    }
+    return 0;
+}

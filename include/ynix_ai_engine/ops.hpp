@@ -23,6 +23,7 @@ public:
                            std::span<const float> value,
                            std::span<float> output);
     std::size_t context_length(std::size_t layer) const;
+    void clear();
 private:
     struct Layer {
         std::vector<float> keys;

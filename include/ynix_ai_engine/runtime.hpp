@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <string>
+#include <random>
 #include <unordered_map>
 #include <vector>
 
@@ -23,6 +24,25 @@ struct QwenConfig {
     std::string architecture;
 };
 
+struct ChatMessage {
+    std::string role;
+    std::string content;
+};
+
+struct GenerationOptions {
+    std::size_t max_tokens{32};
+    float temperature{0.0f};
+    std::size_t top_k{40};
+    float top_p{0.95f};
+    std::uint64_t seed{0};
+};
+
+struct GenerationResult {
+    std::string text;
+    std::vector<std::uint32_t> token_ids;
+    std::string finish_reason{"length"};
+};
+
 // Incremental, one-token-at-a-time CPU forward path for Qwen2/Qwen3 GGUF.
 class QwenRuntime {
 public:
@@ -31,7 +51,11 @@ public:
 
     const QwenConfig& config() const noexcept { return config_; }
     const GgufTokenizer& tokenizer() const noexcept { return tokenizer_; }
+    const GgufInfo& model_info() const noexcept { return model_.info(); }
     std::vector<float> forward_token(std::uint32_t token_id, std::size_t position);
+    GenerationResult generate(const std::vector<ChatMessage>& messages,
+                              const GenerationOptions& options = {});
+    void reset();
 
 private:
     MappedGguf model_;

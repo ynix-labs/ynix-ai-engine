@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <stdexcept>
 
 namespace ynix_ai_engine {
@@ -58,6 +59,59 @@ std::size_t read_head_dimension(const GgufInfo& info, const QwenConfig& config) 
         q_width / config.query_heads != k_width / config.kv_heads)
         throw std::runtime_error("dimensoes de Q/K nao correspondem as cabecas declaradas");
     return q_width / config.query_heads;
+}
+
+std::string format_chat(const std::vector<ChatMessage>& messages) {
+    if (messages.empty()) throw std::invalid_argument("a conversa precisa ter ao menos uma mensagem");
+    std::string prompt;
+    for (const auto& message : messages) {
+        if (message.role != "system" && message.role != "user" && message.role != "assistant")
+            throw std::invalid_argument("papel de mensagem nao suportado: " + message.role);
+        prompt += "<|im_start|>";
+        prompt += message.role;
+        prompt += '\n';
+        prompt += message.content;
+        prompt += "<|im_end|>\n";
+    }
+    prompt += "<|im_start|>assistant\n";
+    return prompt;
+}
+
+std::uint32_t choose_token(const std::vector<float>& logits, const GenerationOptions& options,
+                           std::mt19937_64& random) {
+    if (logits.empty()) throw std::runtime_error("modelo retornou logits vazios");
+    if (options.temperature <= 0.0f || options.top_k == 1)
+        return static_cast<std::uint32_t>(std::distance(logits.begin(), std::max_element(logits.begin(), logits.end())));
+
+    std::vector<std::size_t> indices(logits.size());
+    for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
+    const auto keep = options.top_k == 0 ? indices.size() : std::min(options.top_k, indices.size());
+    std::partial_sort(indices.begin(), indices.begin() + static_cast<std::ptrdiff_t>(keep), indices.end(),
+        [&](std::size_t a, std::size_t b) { return logits[a] > logits[b]; });
+    indices.resize(keep);
+
+    const float max_value = logits[indices.front()] / options.temperature;
+    std::vector<double> probabilities;
+    probabilities.reserve(indices.size());
+    double total = 0.0;
+    for (const auto index : indices) {
+        const double weight = std::exp(static_cast<double>(logits[index] / options.temperature - max_value));
+        probabilities.push_back(weight);
+        total += weight;
+    }
+    for (auto& probability : probabilities) probability /= total;
+
+    if (options.top_p < 1.0f) {
+        double cumulative = 0.0;
+        std::size_t count = 0;
+        do { cumulative += probabilities[count++]; } while (count < probabilities.size() && cumulative < options.top_p);
+        indices.resize(count);
+        probabilities.resize(count);
+        const double retained = std::accumulate(probabilities.begin(), probabilities.end(), 0.0);
+        for (auto& probability : probabilities) probability /= retained;
+    }
+    std::discrete_distribution<std::size_t> distribution(probabilities.begin(), probabilities.end());
+    return static_cast<std::uint32_t>(indices[distribution(random)]);
 }
 
 } // namespace
@@ -147,5 +201,38 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
     const auto head = has_tensor("output.weight") ? "output.weight" : "token_embd.weight";
     return matvec(head, hidden);
 }
+
+GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
+                                       const GenerationOptions& options) {
+    if (options.temperature < 0.0f) throw std::invalid_argument("temperature nao pode ser negativa");
+    if (!(options.top_p > 0.0f && options.top_p <= 1.0f)) throw std::invalid_argument("top_p deve estar em (0, 1]");
+    reset();
+    const auto prompt_ids = tokenizer_.encode(format_chat(messages));
+    if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
+    if (prompt_ids.size() + options.max_tokens > config_.context_length)
+        throw std::out_of_range("prompt e resposta excedem contexto configurado");
+
+    std::mt19937_64 random(options.seed);
+    std::vector<float> logits;
+    for (std::size_t position = 0; position < prompt_ids.size(); ++position)
+        logits = forward_token(prompt_ids[position], position);
+
+    GenerationResult result;
+    result.token_ids.reserve(options.max_tokens);
+    for (std::size_t generated = 0; generated < options.max_tokens; ++generated) {
+        const auto next = choose_token(logits, options, random);
+        if (next == tokenizer_.eos_token_id()) {
+            result.finish_reason = "stop";
+            break;
+        }
+        result.token_ids.push_back(next);
+        result.text += tokenizer_.decode({next});
+        if (generated + 1 < options.max_tokens)
+            logits = forward_token(next, prompt_ids.size() + generated);
+    }
+    return result;
+}
+
+void QwenRuntime::reset() { kv_cache_.clear(); }
 
 } // namespace ynix_ai_engine

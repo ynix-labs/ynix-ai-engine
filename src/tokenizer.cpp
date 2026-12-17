@@ -83,6 +83,26 @@ std::vector<std::string_view> split_pretokens(std::string_view text) {
     std::vector<std::string_view> pieces;
     for (std::size_t i = 0; i < runes.size();) {
         const auto start = i;
+        bool contraction = false;
+        if (runes[i].cp == '\'') {
+            static constexpr std::array<std::string_view, 7> suffixes{"'re", "'ve", "'ll", "'s", "'t", "'m", "'d"};
+            for (const auto suffix : suffixes) {
+                if (i + suffix.size() > runes.size()) continue;
+                bool matches = true;
+                for (std::size_t j = 0; j < suffix.size(); ++j) {
+                    auto cp = runes[i + j].cp;
+                    if (cp >= 'A' && cp <= 'Z') cp += 'a' - 'A';
+                    if (cp != static_cast<unsigned char>(suffix[j])) { matches = false; break; }
+                }
+                if (matches) {
+                    i += suffix.size();
+                    pieces.push_back(text.substr(runes[start].begin, runes[i - 1].end - runes[start].begin));
+                    contraction = true;
+                    break;
+                }
+            }
+        }
+        if (contraction) continue;
         if (runes[i].kind == 0) {
             ++i;
             while (i < runes.size() && runes[i].kind == 0) ++i;
@@ -95,7 +115,11 @@ std::vector<std::string_view> split_pretokens(std::string_view text) {
         } else {
             const auto kind = runes[i].kind;
             ++i;
-            while (i < runes.size() && runes[i].kind == kind) ++i;
+            if (kind == 2) {
+                while (i < runes.size() && runes[i].kind == kind && i - start < 3) ++i;
+            } else {
+                while (i < runes.size() && runes[i].kind == kind) ++i;
+            }
         }
         pieces.push_back(text.substr(runes[start].begin, runes[i - 1].end - runes[start].begin));
     }

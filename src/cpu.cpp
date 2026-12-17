@@ -4,12 +4,99 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 namespace ynix_ai_engine {
 namespace {
+
+class CpuExecutor {
+public:
+    CpuExecutor() {
+        SYSTEM_INFO system_info{};
+        GetSystemInfo(&system_info);
+        const auto hardware = system_info.dwNumberOfProcessors != 0
+            ? system_info.dwNumberOfProcessors : std::thread::hardware_concurrency();
+        const auto count = std::clamp<std::size_t>(hardware == 0 ? 1 : hardware, 1, 16);
+        workers_.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) workers_.emplace_back([this] { worker_loop(); });
+    }
+
+    std::size_t worker_count() const noexcept { return workers_.size(); }
+
+    ~CpuExecutor() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+            ++generation_;
+        }
+        work_ready_.notify_all();
+        for (auto& worker : workers_) worker.join();
+    }
+
+    void parallel_for(std::size_t count, std::function<void(std::size_t)> job) {
+        if (count < 128 || workers_.size() < 2) {
+            for (std::size_t i = 0; i < count; ++i) job(i);
+            return;
+        }
+        std::unique_lock lock(mutex_);
+        job_ = std::move(job);
+        count_ = count;
+        next_.store(0, std::memory_order_relaxed);
+        remaining_ = workers_.size();
+        ++generation_;
+        work_ready_.notify_all();
+        finished_.wait(lock, [this] { return remaining_ == 0; });
+        job_ = {};
+    }
+
+private:
+    std::vector<std::thread> workers_;
+    std::mutex mutex_;
+    std::condition_variable work_ready_;
+    std::condition_variable finished_;
+    std::function<void(std::size_t)> job_;
+    std::atomic_size_t next_{};
+    std::size_t count_{};
+    std::size_t remaining_{};
+    std::size_t generation_{};
+    bool stopping_{};
+
+    void worker_loop() {
+        std::size_t seen_generation = 0;
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            work_ready_.wait(lock, [this, seen_generation] {
+                return stopping_ || generation_ != seen_generation;
+            });
+            if (stopping_) return;
+            seen_generation = generation_;
+            lock.unlock();
+            for (;;) {
+                const auto row = next_.fetch_add(1, std::memory_order_relaxed);
+                if (row >= count_) break;
+                job_(row);
+            }
+            lock.lock();
+            if (--remaining_ == 0) finished_.notify_one();
+        }
+    }
+};
+
+CpuExecutor& cpu_executor() {
+    static CpuExecutor executor;
+    return executor;
+}
 
 std::uint32_t read_u32(std::span<const std::byte> data, std::size_t offset) {
     return std::to_integer<std::uint32_t>(data[offset]) |
@@ -37,6 +124,8 @@ float half_to_float(std::uint16_t bits) {
 }
 
 } // namespace
+
+std::size_t cpu_worker_count() { return cpu_executor().worker_count(); }
 
 std::vector<float> cpu_matvec(const TensorInfo& tensor,
                               std::span<const std::byte> weights,
@@ -74,11 +163,11 @@ std::vector<float> cpu_matvec(const TensorInfo& tensor,
         throw std::invalid_argument("buffer de pesos menor que o tensor: " + tensor.name);
 
     std::vector<float> output(static_cast<std::size_t>(rows), 0.0f);
-    std::array<float, 256> decoded{};
-    for (std::size_t row = 0; row < output.size(); ++row) {
+    cpu_executor().parallel_for(output.size(), [&](std::size_t row) {
         float sum = 0.0f;
         const auto row_offset = row * bytes_per_row;
         if (tensor.type == 12 || tensor.type == 14) {
+            std::array<float, 256> decoded{};
             for (std::size_t block = 0; block < blocks_per_row; ++block) {
                 const auto offset = row_offset + block * block_bytes;
                 const auto quant_block = weights.subspan(offset, block_bytes);
@@ -99,7 +188,7 @@ std::vector<float> cpu_matvec(const TensorInfo& tensor,
             }
         }
         output[row] = sum;
-    }
+    });
     return output;
 }
 

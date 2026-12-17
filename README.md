@@ -10,9 +10,9 @@ Engine de inferencia local, iniciada como projeto C++20 independente.
 
 ## Estado
 
-A engine le cabecalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Ha um caminho incremental CPU para Qwen2/Qwen3 que compoe embeddings, projecoes, RMSNorm, SiLU, softmax, RoPE, atencao GQA, KV cache e logits de saida. O tokenizer BPE e a CLI experimental `generate` estao incluidos. Essa primeira integracao ainda precisa de validacao numerica/tokenizador e pode ser lenta na CPU; nao e uma release estavel. Vulkan, sampling configuravel, templates fieis ao metadata e modo hibrido ainda faltam.
+A engine le cabecalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Ha um caminho incremental CPU para Qwen2/Qwen3 que compoe embeddings, projecoes, RMSNorm, SiLU, softmax, RoPE, atencao GQA, KV cache e logits de saida. O tokenizer BPE e a CLI experimental `generate` estao incluidos. Essa primeira integracao ainda precisa de validacao numerica/tokenizador e pode ser lenta na CPU; nao e uma release estavel. Sampling configuravel esta em nivel inicial; templates exatos conforme o GGUF ainda precisam ser concluidos. Vulkan e modo hibrido ainda faltam.
 
-O projeto nao depende do runtime llama.cpp. O `llama.cpp` instalado em `V:\Dev\llama` pode ser usado localmente como referencia de resultados e desempenho durante o desenvolvimento.
+O runtime e os kernels sao implementados neste projeto e nao carregam outra engine de inferencia.
 
 ## Compilar (Windows)
 
@@ -26,12 +26,24 @@ cmake --build build-gcc
 ## Inspecionar um modelo
 
 ```powershell
-& ".\build-gcc\Ynix AI Engine.exe" inspect "V:\Dev\SimplesCode\runtime\models\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf" --validate
+$model = Join-Path $env:USERPROFILE 'Documents\YnixCode\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf'
+& ".\build-gcc\Ynix AI Engine.exe" inspect $model --validate
 & ".\build-gcc\Ynix AI Engine.exe" inspect "caminho\modelo.gguf" --tensors
 & ".\build-gcc\Ynix AI Engine.exe" tokenize "caminho\modelo.gguf" "Ola mundo"
 & ".\build-gcc\Ynix AI Engine.exe" generate "caminho\modelo.gguf" "Ola, quem e voce?" 16
+& ".\build-gcc\Ynix AI Engine.exe" diagnostics
+& ".\build-gcc\Ynix AI Engine Server.exe" --model $model --host 127.0.0.1 --port 8080
 ```
 
 O parser nao carrega os dados dos pesos para um buffer separado. Arquivos GGUF e executaveis ficam fora do controle de versao por `.gitignore`.
+
+O executavel `Ynix AI Engine Server.exe` oferece somente API HTTP e processa uma geracao por vez. `GET /api/tags` lista o modelo carregado em uma estrutura inspirada na API do Ollama. `GET /v1/models` segue o formato OpenAI: `id`, `object` e `owned_by` ficam no nivel principal; os metadados extras aparecem uma unica vez em `metadata`, organizados em `architecture`, `context` e `tokenizer`, alem de tamanho, parametros e quantizacao. O servidor tambem atende `GET /health`, `POST /v1/chat/completions` e `POST /v1/completions`. Por padrao, aceita conexoes apenas em `127.0.0.1`. Para aceitar conexoes de outras maquinas, use `--host 0.0.0.0 --api-key "uma-chave-longa"`; configure firewall/rede e TLS em um proxy reverso antes de expor o servico a internet. A API nao tem streaming ainda.
+
+Exemplo para consultar os metadados da API:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8080/v1/models | ConvertTo-Json -Depth 8
+Invoke-RestMethod http://127.0.0.1:8080/api/tags | ConvertTo-Json -Depth 8
+```
 
 Consulte [ROADMAP.md](ROADMAP.md) para os criterios que definem quando a engine esta completa.

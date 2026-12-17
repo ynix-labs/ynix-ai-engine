@@ -4,9 +4,9 @@ project(ynix_ai_engine VERSION 0.2.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+find_package(Threads REQUIRED)
 
-add_executable(ynix_ai_engine
-    src/main.cpp
+add_library(ynix_ai_engine_core STATIC
     src/gguf.cpp
     src/model.cpp
     src/quant.cpp
@@ -14,12 +14,34 @@ add_executable(ynix_ai_engine
     src/ops.cpp
     src/tokenizer.cpp
     src/runtime.cpp
+    src/json.cpp
 )
+target_include_directories(ynix_ai_engine_core PUBLIC include)
+target_link_libraries(ynix_ai_engine_core PUBLIC Threads::Threads)
+
+add_executable(ynix_ai_engine src/main.cpp)
+target_link_libraries(ynix_ai_engine PRIVATE ynix_ai_engine_core)
 set_target_properties(ynix_ai_engine PROPERTIES OUTPUT_NAME "Ynix AI Engine")
-target_include_directories(ynix_ai_engine PRIVATE include)
-if(MSVC)
-    target_compile_options(ynix_ai_engine PRIVATE /W4 /permissive- /EHsc)
-else()
-    target_compile_options(ynix_ai_engine PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(ynix_ai_engine_server src/server_main.cpp)
+target_link_libraries(ynix_ai_engine_server PRIVATE ynix_ai_engine_core ws2_32)
+set_target_properties(ynix_ai_engine_server PROPERTIES OUTPUT_NAME "Ynix AI Engine Server")
+foreach(target ynix_ai_engine_core ynix_ai_engine ynix_ai_engine_server)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /EHsc)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endforeach()
+if(MINGW)
+    target_link_options(ynix_ai_engine PRIVATE -municode)
+    target_link_options(ynix_ai_engine_server PRIVATE -municode)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(ynix_ai_engine_core_tests tests/test_core.cpp)
+    target_link_libraries(ynix_ai_engine_core_tests PRIVATE ynix_ai_engine_core)
+    add_test(NAME core COMMAND ynix_ai_engine_core_tests)
 endif()
 

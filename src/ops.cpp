@@ -112,4 +112,11 @@ std::size_t CpuKvCache::context_length(std::size_t layer) const {
     return layers_[layer].keys.size() / kv_width;
 }
 
+void CpuKvCache::clear() {
+    for (auto& layer : layers_) {
+        layer.keys.clear();
+        layer.values.clear();
+    }
+}
+
 } // namespace ynix_ai_engine

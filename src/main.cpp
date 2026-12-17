@@ -4,46 +4,61 @@
 #include "ynix_ai_engine/tokenizer.hpp"
 
 #include "ynix_ai_engine/runtime.hpp"
+#include "ynix_ai_engine/cpu.hpp"
 
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
+#include <windows.h>
 
 namespace {
+
+std::filesystem::path utf8_path(const char* value) {
+    const auto* begin = reinterpret_cast<const char8_t*>(value);
+    return std::filesystem::path(std::u8string(begin, begin + std::char_traits<char>::length(value)));
+}
+
+std::string wide_to_utf8(const wchar_t* value) {
+    const int required = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, nullptr, 0, nullptr, nullptr);
+    if (required <= 0) throw std::runtime_error("nao foi possivel converter argumento Unicode para UTF-8");
+    std::string converted(static_cast<std::size_t>(required), '\0');
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1,
+                            converted.data(), required, nullptr, nullptr) <= 0)
+        throw std::runtime_error("falha ao converter argumento Unicode para UTF-8");
+    converted.resize(static_cast<std::size_t>(required - 1));
+    return converted;
+}
+
 void usage() {
     std::cout << "Ynix AI Engine 0.2\n"
               << "Uso:\n"
-              << "  \"Ynix AI Engine\" inspect <modelo.gguf> [--tensors|--validate]\n"
+              << "  \"Ynix AI Engine\" inspect <modelo.gguf> [--tensors|--validate|--metadata]\n"
               << "  \"Ynix AI Engine\" tokenize <modelo.gguf> <texto>\n"
-              << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens]\n";
+              << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids]\n"
+              << "  \"Ynix AI Engine\" diagnostics\n";
 }
 }
 
-int main(int argc, char** argv) {
+int run(int argc, char** argv) {
+    if (argc >= 2 && std::string(argv[1]) == "diagnostics") {
+        std::cout << "CPU worker pool: " << ynix_ai_engine::cpu_worker_count() << " threads\n";
+        return 0;
+    }
     if (argc >= 4 && std::string(argv[1]) == "generate") {
         try {
             const std::size_t max_tokens = argc >= 5 ? std::stoull(argv[4]) : 32;
-            ynix_ai_engine::QwenRuntime runtime{std::filesystem::path(argv[2]), 4096};
-            const std::string chat_prompt = "<|im_start|>user\n" + std::string(argv[3]) +
-                                            "<|im_end|>\n<|im_start|>assistant\n";
-            const auto prompt_ids = runtime.tokenizer().encode(chat_prompt);
-            if (prompt_ids.empty()) throw std::runtime_error("prompt nao gerou tokens");
-            if (prompt_ids.size() + max_tokens > runtime.config().context_length)
-                throw std::runtime_error("prompt e geracao excedem contexto configurado");
-
-            std::vector<float> logits;
-            for (std::size_t position = 0; position < prompt_ids.size(); ++position)
-                logits = runtime.forward_token(prompt_ids[position], position);
-            auto position = prompt_ids.size();
-            for (std::size_t generated = 0; generated < max_tokens; ++generated) {
-                const auto best = static_cast<std::uint32_t>(std::distance(logits.begin(),
-                    std::max_element(logits.begin(), logits.end())));
-                if (best == runtime.tokenizer().eos_token_id()) break;
-                std::cout << runtime.tokenizer().decode({best}) << std::flush;
-                ++position;
-                if (generated + 1 < max_tokens) logits = runtime.forward_token(best, position - 1);
+            const bool show_ids = argc >= 6 && std::string(argv[5]) == "--ids";
+            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096};
+            ynix_ai_engine::GenerationOptions options;
+            options.max_tokens = max_tokens;
+            options.temperature = 0.0f;
+            const auto result = runtime.generate({{"user", argv[3]}}, options);
+            std::cout << result.text;
+            if (show_ids) {
+                std::cout << "\nGenerated IDs:";
+                for (const auto id : result.token_ids) std::cout << ' ' << id;
             }
             std::cout << '\n';
         } catch (const std::exception& error) {
@@ -54,7 +69,7 @@ int main(int argc, char** argv) {
     }
     if (argc >= 4 && std::string(argv[1]) == "tokenize") {
         try {
-            const auto info = ynix_ai_engine::read_gguf(std::filesystem::path(argv[2]));
+            const auto info = ynix_ai_engine::read_gguf(utf8_path(argv[2]));
             const ynix_ai_engine::GgufTokenizer tokenizer(info);
             const auto ids = tokenizer.encode(argv[3]);
             std::cout << "Vocabulario: " << tokenizer.vocabulary_size() << " tokens\nIDs:";
@@ -69,12 +84,13 @@ int main(int argc, char** argv) {
     if (argc < 3 || std::string(argv[1]) != "inspect") { usage(); return 2; }
     const bool show_tensors = argc > 3 && std::string(argv[3]) == "--tensors";
     const bool validate = argc > 3 && std::string(argv[3]) == "--validate";
+    const bool show_metadata = argc > 3 && std::string(argv[3]) == "--metadata";
     try {
-        const auto info = ynix_ai_engine::read_gguf(std::filesystem::path(argv[2]));
+        const auto info = ynix_ai_engine::read_gguf(utf8_path(argv[2]));
         std::cout << "GGUF v" << info.version << " | " << info.file_size << " bytes | "
                   << info.tensors.size() << " tensors\n";
         for (const auto& [key, value] : info.metadata) {
-            if (key.rfind("general.", 0) == 0 || key.find(".block_count") != std::string::npos ||
+            if (show_metadata || key.rfind("general.", 0) == 0 || key.find(".block_count") != std::string::npos ||
                 key.find(".embedding_length") != std::string::npos || key.find(".context_length") != std::string::npos ||
                 key.find(".head_count") != std::string::npos || key.find("tokenizer.ggml.model") == 0) {
                 std::cout << key << " = " << ynix_ai_engine::metadata_to_string(value) << '\n';
@@ -82,7 +98,7 @@ int main(int argc, char** argv) {
         }
         std::cout << "Dados dos tensores: offset " << info.data_offset << " (alinhamento GGUF)\n";
         if (validate) {
-            const ynix_ai_engine::MappedGguf model{std::filesystem::path(argv[2])};
+            const ynix_ai_engine::MappedGguf model{utf8_path(argv[2])};
             std::cout << "Validacao estrutural: " << model.info().tensors.size()
                       << " tensores dentro dos limites; pesos acessiveis por mapeamento de memoria.\n";
         }
@@ -103,4 +119,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     return 0;
+}
+
+int wmain(int argc, wchar_t** wide_argv) {
+    SetConsoleOutputCP(CP_UTF8);
+    std::vector<std::string> utf8_arguments;
+    utf8_arguments.reserve(static_cast<std::size_t>(argc));
+    for (int i = 0; i < argc; ++i) utf8_arguments.push_back(wide_to_utf8(wide_argv[i]));
+    std::vector<char*> arguments;
+    arguments.reserve(utf8_arguments.size());
+    for (auto& argument : utf8_arguments) arguments.push_back(argument.data());
+    return run(argc, arguments.data());
 }
