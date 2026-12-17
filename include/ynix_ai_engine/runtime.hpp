@@ -53,7 +53,8 @@ std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const G
 class QwenRuntime {
 public:
     explicit QwenRuntime(const std::filesystem::path& model_path,
-                         std::size_t context_length = 4096);
+                         std::size_t context_length = 4096,
+                         std::size_t gpu_weight_budget_bytes = 0);
 
     const QwenConfig& config() const noexcept { return config_; }
     const GgufTokenizer& tokenizer() const noexcept { return tokenizer_; }

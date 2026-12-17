@@ -13,13 +13,16 @@ namespace ynix_ai_engine {
 
 class VulkanBackend {
 public:
-    VulkanBackend();
+    // A zero budget selects 75% of the reported device-local heap for cached weights.
+    explicit VulkanBackend(std::size_t weight_cache_budget_bytes = 0);
     ~VulkanBackend();
     VulkanBackend(const VulkanBackend&) = delete;
     VulkanBackend& operator=(const VulkanBackend&) = delete;
 
     const std::string& device_name() const noexcept;
     std::size_t device_local_memory_bytes() const noexcept;
+    std::size_t weight_cache_budget_bytes() const noexcept;
+    std::size_t cached_weight_bytes() const noexcept;
 
     // Returns no value for unsupported tensor types or an allocation failure;
     // callers can then use the CPU implementation.

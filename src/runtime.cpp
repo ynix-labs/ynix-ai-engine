@@ -178,13 +178,14 @@ std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const G
     return format_chat_body(effective);
 }
 
-QwenRuntime::QwenRuntime(const std::filesystem::path& model_path, std::size_t context_length)
+QwenRuntime::QwenRuntime(const std::filesystem::path& model_path, std::size_t context_length,
+                         std::size_t gpu_weight_budget_bytes)
     : model_(model_path), tokenizer_(model_.info()), config_(read_config(model_.info(), context_length)),
       kv_cache_(config_.layer_count, config_.context_length, config_.query_heads,
                 config_.kv_heads, read_head_dimension(model_.info(), config_)) {
     config_.head_dimension = read_head_dimension(model_.info(), config_);
     for (const auto& item : model_.info().tensors) tensors_.emplace(item.name, &item);
-    try { vulkan_ = std::make_unique<VulkanBackend>(); }
+    try { vulkan_ = std::make_unique<VulkanBackend>(gpu_weight_budget_bytes); }
     catch (...) { vulkan_.reset(); }
 }
 

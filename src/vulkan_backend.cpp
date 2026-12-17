@@ -48,6 +48,9 @@ struct VulkanBackend::Impl {
     VkPhysicalDeviceMemoryProperties memory_properties{};
     std::string name;
     std::size_t local_memory{};
+    std::size_t configured_weight_budget{};
+    std::size_t effective_weight_budget{};
+    std::size_t resident_weight_bytes{};
     Buffer staging;
     Buffer input;
     Buffer output;
@@ -55,7 +58,7 @@ struct VulkanBackend::Impl {
     std::unordered_map<const std::byte*, bool> rejected_weights;
     VkDeviceSize staging_capacity{16u * 1024u * 1024u};
 
-    Impl() {
+    explicit Impl(std::size_t weight_budget) : configured_weight_budget(weight_budget) {
         try { initialize(); }
         catch (...) { cleanup(); throw; }
     }
@@ -105,6 +108,9 @@ struct VulkanBackend::Impl {
             if ((memory_properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0)
                 local_memory += static_cast<std::size_t>(memory_properties.memoryHeaps[i].size);
         }
+        effective_weight_budget = configured_weight_budget != 0
+            ? configured_weight_budget
+            : local_memory - local_memory / 4;
 
         const float priority = 1.0f;
         VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -274,10 +280,17 @@ struct VulkanBackend::Impl {
     Buffer& ensure_weights(const std::byte* key, std::span<const std::byte> bytes) {
         if (const auto found = weight_buffers.find(key); found != weight_buffers.end()) return found->second;
         if (rejected_weights.contains(key)) throw std::runtime_error("tensor ja marcado para fallback CPU");
+        if (bytes.size() > effective_weight_budget - std::min(effective_weight_budget, resident_weight_bytes)) {
+            rejected_weights.emplace(key, true);
+            throw std::runtime_error("limite de cache de pesos Vulkan atingido");
+        }
         Buffer buffer;
         try {
             buffer = create_buffer(bytes.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+            if (buffer.allocation_size > effective_weight_budget -
+                    std::min(effective_weight_budget, resident_weight_bytes))
+                throw std::runtime_error("alocacao Vulkan excede o limite de cache de pesos");
             auto* staging_data = static_cast<std::byte*>(staging.mapped);
             for (VkDeviceSize offset = 0; offset < bytes.size();) {
                 const auto chunk = std::min<VkDeviceSize>(staging_capacity, bytes.size() - offset);
@@ -289,6 +302,7 @@ struct VulkanBackend::Impl {
                 offset += chunk;
             }
             const auto inserted = weight_buffers.emplace(key, buffer).first;
+            resident_weight_bytes += static_cast<std::size_t>(buffer.allocation_size);
             buffer = {};
             return inserted->second;
         } catch (...) {
@@ -385,10 +399,13 @@ struct VulkanBackend::Impl {
     }
 };
 
-VulkanBackend::VulkanBackend() : impl_(std::make_unique<Impl>()) {}
+VulkanBackend::VulkanBackend(std::size_t weight_cache_budget_bytes)
+    : impl_(std::make_unique<Impl>(weight_cache_budget_bytes)) {}
 VulkanBackend::~VulkanBackend() = default;
 const std::string& VulkanBackend::device_name() const noexcept { return impl_->name; }
 std::size_t VulkanBackend::device_local_memory_bytes() const noexcept { return impl_->local_memory; }
+std::size_t VulkanBackend::weight_cache_budget_bytes() const noexcept { return impl_->effective_weight_budget; }
+std::size_t VulkanBackend::cached_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
 
 std::optional<std::vector<float>> VulkanBackend::try_matvec(const TensorInfo& tensor,
                                                             std::span<const std::byte> weights,

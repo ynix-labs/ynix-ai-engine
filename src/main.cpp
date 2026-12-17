@@ -8,11 +8,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <windows.h>
 
@@ -41,9 +43,27 @@ void usage() {
               << "  \"Ynix AI Engine\" tokenize <modelo.gguf> <texto>\n"
               << "  \"Ynix AI Engine\" score <modelo.gguf> <prompt> [top_k]\n"
               << "  \"Ynix AI Engine\" score-raw <modelo.gguf> <prompt_chatml> [top_k] [suffix_token_ids_csv]\n"
-              << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids]\n"
+              << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids] [--gpu-memory-limit-mib MiB]\n"
               << "  \"Ynix AI Engine\" vulkan-info\n"
               << "  \"Ynix AI Engine\" diagnostics\n";
+}
+
+std::size_t gpu_memory_limit_bytes(int argc, char** argv, int first_option) {
+    constexpr auto bytes_per_mib = std::uint64_t{1024} * 1024;
+    for (int i = first_option; i < argc; ++i) {
+        if (std::string_view(argv[i]) != "--gpu-memory-limit-mib") continue;
+        if (i + 1 >= argc) throw std::invalid_argument("--gpu-memory-limit-mib exige um valor");
+        const auto mib = std::stoull(argv[++i]);
+        if (mib > std::numeric_limits<std::size_t>::max() / bytes_per_mib)
+            throw std::out_of_range("--gpu-memory-limit-mib excede o limite suportado");
+        return static_cast<std::size_t>(mib * bytes_per_mib);
+    }
+    return 0;
+}
+
+bool has_option(int argc, char** argv, const std::string_view option) {
+    for (int i = 1; i < argc; ++i) if (std::string_view(argv[i]) == option) return true;
+    return false;
 }
 }
 
@@ -74,7 +94,7 @@ int run(int argc, char** argv) {
         try {
             const std::size_t top_k = argc >= 5 ? std::stoull(argv[4]) : 10;
             if (top_k == 0) throw std::invalid_argument("top_k deve ser maior que zero");
-            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096};
+            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096, gpu_memory_limit_bytes(argc, argv, 5)};
             const auto logits = runtime.evaluate_prompt({{"user", argv[3]}});
             std::vector<std::size_t> ids(logits.size());
             for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = i;
@@ -100,7 +120,7 @@ int run(int argc, char** argv) {
         try {
             const std::size_t top_k = argc >= 5 ? std::stoull(argv[4]) : 10;
             if (top_k == 0) throw std::invalid_argument("top_k deve ser maior que zero");
-            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096};
+            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096, gpu_memory_limit_bytes(argc, argv, 6)};
             std::vector<std::uint32_t> suffix_ids;
             if (argc >= 6) {
                 std::string_view remaining(argv[5]);
@@ -140,8 +160,8 @@ int run(int argc, char** argv) {
     if (argc >= 4 && std::string(argv[1]) == "generate") {
         try {
             const std::size_t max_tokens = argc >= 5 ? std::stoull(argv[4]) : 32;
-            const bool show_ids = argc >= 6 && std::string(argv[5]) == "--ids";
-            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096};
+            const bool show_ids = has_option(argc, argv, "--ids");
+            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096, gpu_memory_limit_bytes(argc, argv, 5)};
             ynix_ai_engine::GenerationOptions options;
             options.max_tokens = max_tokens;
             options.temperature = 0.0f;

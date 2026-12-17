@@ -125,6 +125,16 @@ void test_vulkan_quantized_matvec() {
         for (std::size_t i = 0; i < rows; ++i)
             near((*actual)[i], expected[i], 5e-4f, "Vulkan quantized GEMV differs from CPU reference");
     }
+
+    ynix_ai_engine::VulkanBackend constrained_backend(1);
+    const std::vector<std::byte> fallback_weights(rows * blocks_per_row * 144, std::byte{0});
+    const ynix_ai_engine::TensorInfo fallback_tensor{"budget_fallback", {width, rows}, 12, 0};
+    const auto gpu_result = constrained_backend.try_matvec(fallback_tensor, fallback_weights, input);
+    require(!gpu_result.has_value(), "Vulkan ignored the configured weight-cache budget");
+    require(constrained_backend.cached_weight_bytes() == 0, "Vulkan cached weights over its configured budget");
+    const auto cpu_fallback = ynix_ai_engine::cpu_matvec(fallback_tensor, fallback_weights, input);
+    require(cpu_fallback.size() == rows, "CPU fallback did not return all tensor rows");
+    for (const auto value : cpu_fallback) near(value, 0.0f, 1e-6f, "CPU fallback result is incorrect");
 }
 
 void test_cpu_load_fp16_subnormals() {

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -48,6 +49,14 @@ std::string utf8(const wchar_t* value) {
         throw std::runtime_error("failed to convert command-line argument to UTF-8");
     result.resize(static_cast<std::size_t>(size - 1));
     return result;
+}
+
+std::size_t memory_limit_bytes(const wchar_t* value) {
+    const auto mib = std::stoull(value);
+    constexpr auto bytes_per_mib = std::uint64_t{1024} * 1024;
+    if (mib > std::numeric_limits<std::size_t>::max() / bytes_per_mib)
+        throw std::out_of_range("--gpu-memory-limit-mib exceeds addressable size");
+    return static_cast<std::size_t>(mib * bytes_per_mib);
 }
 
 std::string lower_ascii(std::string value) {
@@ -374,7 +383,8 @@ void send_response(SOCKET client, const HttpResponse& response) {
 
 void print_usage() {
     std::cout << "Ynix AI Engine Server\n"
-              << "Uso: \"Ynix AI Engine Server\" --model <arquivo.gguf> [--host 127.0.0.1] [--port 8080] [--context 4096] [--api-key <chave>]\n";
+              << "Uso: \"Ynix AI Engine Server\" --model <arquivo.gguf> [--host 127.0.0.1] [--port 8080] [--context 4096] [--gpu-memory-limit-mib <MiB>] [--api-key <chave>]\n"
+              << "O limite GPU padrao usa 75% da memoria local Vulkan reportada; o excedente usa CPU.\n";
 }
 
 int server_main(int argc, wchar_t** argv) {
@@ -383,6 +393,7 @@ int server_main(int argc, wchar_t** argv) {
     std::string api_key;
     unsigned short port = 8080;
     std::size_t context = 4096;
+    std::size_t gpu_memory_limit = 0;
     for (int i = 1; i < argc; ++i) {
         const std::wstring_view option(argv[i]);
         if (option == L"--help" || option == L"-h") { print_usage(); return 0; }
@@ -394,6 +405,7 @@ int server_main(int argc, wchar_t** argv) {
             if (value == 0 || value > 65535) throw std::invalid_argument("port must be in 1..65535");
             port = static_cast<unsigned short>(value);
         } else if (option == L"--context") context = std::stoull(argv[++i]);
+        else if (option == L"--gpu-memory-limit-mib") gpu_memory_limit = memory_limit_bytes(argv[++i]);
         else if (option == L"--api-key") api_key = utf8(argv[++i]);
         else throw std::invalid_argument("unknown server option: " + utf8(argv[i]));
     }
@@ -405,7 +417,7 @@ int server_main(int argc, wchar_t** argv) {
         throw std::invalid_argument("--api-key is required when binding beyond 127.0.0.1");
 
     std::cout << "Loading model...\n";
-    ynix_ai_engine::QwenRuntime runtime(model_path, context);
+    ynix_ai_engine::QwenRuntime runtime(model_path, context, gpu_memory_limit);
     const auto architecture = runtime.config().architecture;
     const auto served_model = model_path.stem().string();
 

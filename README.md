@@ -46,7 +46,9 @@ O parser nao carrega os dados dos pesos para um buffer separado. Arquivos GGUF e
 
 O executável `Ynix AI Engine Server.exe` oferece somente API HTTP e processa uma geração por vez. `GET /api/tags` lista o modelo carregado em uma estrutura inspirada na API do Ollama. `GET /v1/models` segue o formato OpenAI: `id`, `object` e `owned_by` ficam no nível principal; os metadados extras aparecem uma única vez em `metadata`, organizados em `architecture`, `context` e `tokenizer`, além de tamanho, parâmetros e quantização. O servidor também atende `GET /health`, `POST /v1/chat/completions` e `POST /v1/completions`. Por padrão, aceita conexões apenas em `127.0.0.1`. Para aceitar conexões de outras máquinas, use `--host 0.0.0.0 --api-key "uma-chave-longa"`; configure firewall/rede e TLS em um proxy reverso antes de expor o serviço à internet. A API ainda não tem streaming.
 
-Consulte `/v1/models` na mesma porta informada ao iniciar `Ynix AI Engine Server.exe`. Se a porta 8080 já estiver ocupada, inicie o Ynix em outra porta, como 8082, e use essa porta na URL. O Ynix não lê arquivos de presets de outros servidores.
+O cache de pesos Vulkan usa por padrão até 75% da memória local reportada pelo dispositivo. Configure um teto explícito em MiB com `--gpu-memory-limit-mib 4096`; projeções que excederem o orçamento usam o caminho CPU, formando o modo híbrido por tensor. O teto limita o cache de pesos, não inclui buffers temporários do Vulkan. Falhas de alocação do driver também recorrem à CPU.
+
+Consulte `/v1/models` na mesma porta informada ao iniciar `Ynix AI Engine Server.exe`. Se a porta 8080 já estiver ocupada, inicie o Ynix em outra porta, como 8082, e use essa porta na URL. Verifique o processo que está escutando na porta: campos como `status.args`, `preset`, `memory` e `owned_by: llamacpp` vêm do `llama-server`, não do Ynix. O Ynix não lê arquivos de presets de outros servidores.
 
 Exemplo para consultar os metadados da API:
 
