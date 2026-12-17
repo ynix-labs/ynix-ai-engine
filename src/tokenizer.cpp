@@ -72,7 +72,7 @@ int category(std::uint32_t cp) {
     return 3;
 }
 
-std::vector<std::string_view> split_pretokens(std::string_view text) {
+std::vector<std::string_view> split_pretokens(std::string_view text, bool qwen2) {
     struct Rune { std::size_t begin; std::size_t end; std::uint32_t cp; int kind; };
     std::vector<Rune> runes;
     for (std::size_t pos = 0; pos < text.size();) {
@@ -103,6 +103,74 @@ std::vector<std::string_view> split_pretokens(std::string_view text) {
             }
         }
         if (contraction) continue;
+
+        if (qwen2) {
+            const auto is_line_break = [](std::uint32_t cp) { return cp == '\r' || cp == '\n'; };
+
+            // Qwen2 allows one non-letter/non-number prefix before a letter run.
+            // This is why inputs such as "/b" and "(a" must stay together.
+            auto letter_start = i;
+            if (runes[letter_start].kind != 1 && !is_line_break(runes[letter_start].cp) &&
+                letter_start + 1 < runes.size() && runes[letter_start + 1].kind == 1)
+                ++letter_start;
+            if (letter_start < runes.size() && runes[letter_start].kind == 1) {
+                i = letter_start + 1;
+                while (i < runes.size() && runes[i].kind == 1) ++i;
+                pieces.push_back(text.substr(runes[start].begin, runes[i - 1].end - runes[start].begin));
+                continue;
+            }
+
+            // The Qwen2 pre-tokenizer isolates every Unicode number rune.
+            if (runes[i].kind == 2) {
+                ++i;
+                pieces.push_back(text.substr(runes[start].begin, runes[start].end - runes[start].begin));
+                continue;
+            }
+
+            // Punctuation may absorb one leading ASCII space and trailing CR/LF.
+            auto punctuation_start = i;
+            if (runes[punctuation_start].cp == ' ') ++punctuation_start;
+            if (punctuation_start < runes.size() && runes[punctuation_start].kind == 3) {
+                i = punctuation_start + 1;
+                while (i < runes.size() && runes[i].kind == 3) ++i;
+                while (i < runes.size() && is_line_break(runes[i].cp)) ++i;
+                pieces.push_back(text.substr(runes[start].begin, runes[i - 1].end - runes[start].begin));
+                continue;
+            }
+
+            if (runes[i].kind == 0) {
+                auto end = i;
+                while (end < runes.size() && runes[end].kind == 0) ++end;
+                auto last_line_break = i;
+                for (auto cursor = i; cursor < end; ++cursor)
+                    if (is_line_break(runes[cursor].cp)) last_line_break = cursor;
+                if (last_line_break != i || is_line_break(runes[i].cp)) {
+                    i = last_line_break + 1;
+                    while (i < end && is_line_break(runes[i].cp)) ++i;
+                } else if (end == runes.size()) {
+                    i = end;
+                } else if (end - i > 1) {
+                    i = end - 1;
+                } else if (i + 1 < runes.size() && runes[i].cp == ' ' &&
+                           runes[i + 1].kind == 3) {
+                    // The punctuation alternative will consume this single space.
+                    auto punct = i + 1;
+                    while (punct < runes.size() && runes[punct].kind == 3) ++punct;
+                    while (punct < runes.size() && is_line_break(runes[punct].cp)) ++punct;
+                    pieces.push_back(text.substr(runes[start].begin, runes[punct - 1].end - runes[start].begin));
+                    i = punct;
+                    continue;
+                } else if (i + 1 < runes.size() && runes[i + 1].kind == 1 && !is_line_break(runes[i].cp)) {
+                    // Leave a single prefix rune for the Qwen2 letter alternative above.
+                    ++i;
+                } else {
+                    i = end;
+                }
+                pieces.push_back(text.substr(runes[start].begin, runes[i - 1].end - runes[start].begin));
+                continue;
+            }
+        }
+
         if (runes[i].kind == 0) {
             ++i;
             while (i < runes.size() && runes[i].kind == 0) ++i;
@@ -141,6 +209,9 @@ GgufTokenizer::GgufTokenizer(const GgufInfo& model) {
     const auto* token_array = tokens_value ? std::get_if<std::vector<std::string>>(tokens_value) : nullptr;
     if (!token_array || token_array->empty()) throw std::runtime_error("GGUF sem tokenizer.ggml.tokens");
     tokens_ = *token_array;
+    const auto* pre_value = model.find_metadata("tokenizer.ggml.pre");
+    const auto* pre = pre_value ? std::get_if<std::string>(pre_value) : nullptr;
+    qwen2_pretokenizer_ = pre && *pre == "qwen2";
     token_ids_.reserve(tokens_.size());
     special_.assign(tokens_.size(), false);
 
@@ -177,7 +248,7 @@ GgufTokenizer::GgufTokenizer(const GgufInfo& model) {
 std::vector<std::uint32_t> GgufTokenizer::encode_plain(std::string_view text) const {
     std::vector<std::uint32_t> output;
     const auto& map = byte_map();
-    for (const auto piece : split_pretokens(text)) {
+    for (const auto piece : split_pretokens(text, qwen2_pretokenizer_)) {
         std::vector<std::string> symbols;
         symbols.reserve(piece.size());
         for (const unsigned char byte : piece) symbols.push_back(encode_codepoint(map[byte]));

@@ -203,6 +203,22 @@ void test_tokenizer_utf8_byte_bpe() {
     require(tokenizer.decode(ids) == "\xC3\xA1", "UTF-8 byte-level BPE round trip incorrect");
 }
 
+void test_qwen2_pretokenizer_rules() {
+    ynix_ai_engine::GgufInfo model;
+    model.metadata.emplace_back("tokenizer.ggml.pre", std::string("qwen2"));
+    model.metadata.emplace_back("tokenizer.ggml.tokens",
+        std::vector<std::string>{"Ġ", "ĠĠ", "ĠĠa", "Ġa", "a", "/", "b", "/b",
+                                 "1", "2", "3", "12", "123"});
+    model.metadata.emplace_back("tokenizer.ggml.merges", std::vector<std::string>{
+        "Ġ Ġ", "ĠĠ a", "Ġ a", "/ b", "1 2", "12 3"});
+    model.metadata.emplace_back("tokenizer.ggml.token_type", std::vector<std::uint64_t>(13, 1));
+    const ynix_ai_engine::GgufTokenizer tokenizer(model);
+    require(tokenizer.encode("   a/b") == std::vector<std::uint32_t>{1, 3, 7},
+            "Qwen2 leading-space or punctuation-prefixed letter pretokenization is incorrect");
+    require(tokenizer.encode("123") == std::vector<std::uint32_t>{8, 9, 10},
+            "Qwen2 must isolate each numeric rune before BPE");
+}
+
 void test_chat_template_default_system_message() {
     ynix_ai_engine::GgufInfo model;
     model.metadata.emplace_back("tokenizer.chat_template",
@@ -412,6 +428,7 @@ int main() {
         test_gqa_kv_cache();
         test_tokenizer_special_tokens();
         test_tokenizer_utf8_byte_bpe();
+        test_qwen2_pretokenizer_rules();
         test_chat_template_default_system_message();
         test_tiny_qwen_forward(false);
         test_tiny_qwen_forward(true);

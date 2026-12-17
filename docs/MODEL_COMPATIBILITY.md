@@ -25,7 +25,7 @@ Os 14 arquivos de `models/language` passaram por `inspect --validate`: GGUF v3 r
 
 ### Validacoes numericas atuais
 
-- Tokenizer: IDs comparados aos da referência em texto ASCII, acentuação/emoji, tokens especiais e prompts ChatML nos modelos Qwen.
+- Tokenizer: 26 prompts comparados com `llama-tokenize` em cada GGUF-alvo (52 comparações modelo/prompt), incluindo texto ASCII, acentuação/emoji, CJK, pontuação, espaços repetidos, números, contrações, tokens especiais e ChatML; IDs iguais na amostra. O script de referência é opcional e não é dependência de build/runtime.
 - Q4_K/Q6_K: 1.012 blocos reais de cada GGUF-alvo comparados com decodificadores da referência; erro absoluto máximo observado `0` nos valores float decodificados.
 - Templates: corrigida a interpretação de concatenação Jinja dinâmica como system prompt literal no Qwen3; há teste de regressão. O system default estático do Qwen2.5 continua aplicado.
 - Qwen3 Huihui, prompt `Oi`: 4 IDs greedy iguais à referência (`81096 0 26525 232`). Logprob do token líder Ynix `-0,050627`, referência `-0,034825`.

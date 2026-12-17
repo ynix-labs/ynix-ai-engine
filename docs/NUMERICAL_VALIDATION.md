@@ -9,6 +9,17 @@ Este registro acompanha comparações do runtime CPU com `llama.cpp`, usado apen
 - Para isolar o template, os prompts de geração foram enviados pelo endpoint `/completion` como ChatML literal e as sequências foram comparadas por ID.
 - Os metadados `rms_norm_eps` e `rope_freq_base` são lidos diretamente dos GGUFs.
 
+Para repetir a comparação em uma máquina de desenvolvimento:
+
+```powershell
+.\scripts\validate_tokenizer.ps1 `
+  -ReferenceTokenizer "caminho\llama-tokenize.exe" `
+  -Qwen3Model "caminho\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf" `
+  -Qwen25Model "caminho\Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M.gguf"
+```
+
+O script executa 26 prompts nos dois modelos contra o binário externo `llama-tokenize.exe`. Esse comparador é opcional e não é usado pelo build nem pelo runtime Ynix. O teste unitário permanente cobre as regras Qwen2 com vocabulário sintético. A pré-tokenização Qwen2 difere da GPT-2 genérica registrada em `tokenizer.ggml.model`; o identificador relevante é `tokenizer.ggml.pre` (ver [regex do tokenizer Qwen2](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen2/tokenization_qwen2.py#L421) e [mapeamento de pre-tokenizadores no llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-vocab.cpp#L2837)).
+
 ## Resultados
 
 | Modelo | Prompt | IDs Ynix | IDs llama.cpp | Resultado |
@@ -20,6 +31,10 @@ Este registro acompanha comparações do runtime CPU com `llama.cpp`, usado apen
 ### Correção do template Qwen3
 
 O extrator de mensagem padrão identificava um trecho de concatenação Jinja (`messages[0].content`) como se fosse texto estático. A CLI acabava avaliando um prompt diferente do endpoint de referência. O extrator agora aceita somente texto literal e ignora essa expressão dinâmica. Um teste automatizado cobre esse caso. Após a correção, a sequência greedy de quatro IDs coincide nos dois arquivos Qwen3 acima.
+
+### Correção da pré-tokenização Qwen2
+
+A comparação por texto revelou IDs diferentes em espaços repetidos e pontuação adjacente a letras. O GGUF declara `tokenizer.ggml.pre = qwen2`, mas o runtime aplicava o splitter GPT-2 genérico. O runtime agora seleciona as regras pelo metadado do GGUF; números são isolados e um caractere prefixo pode permanecer junto à sequência de letras, conforme esse pre-tokenizador. O caso sintético virou teste unitário. O script diferencial comparou 26 prompts em cada GGUF-alvo (52 pares modelo/prompt), incluindo acentos, emoji, CJK, pontuação, espaços repetidos, números, contrações e tokens ChatML; todos os IDs coincidiram com `llama-tokenize` nesta amostra. A cobertura integral do tokenizer segue aberta.
 
 ## Logits e metadados
 

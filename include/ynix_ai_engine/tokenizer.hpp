@@ -27,6 +27,7 @@ private:
     std::vector<std::string> special_tokens_by_length_;
     std::int64_t bos_id_{-1};
     std::int64_t eos_id_{-1};
+    bool qwen2_pretokenizer_{};
 
     std::vector<std::uint32_t> encode_plain(std::string_view text) const;
 };
