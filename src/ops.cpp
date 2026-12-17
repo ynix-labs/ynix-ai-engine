@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <limits>
 
 namespace ynix_ai_engine {
 
@@ -26,6 +27,89 @@ void cpu_softmax(std::span<float> values) {
     float denominator = 0.0f;
     for (auto& value : values) { value = std::exp(value - max_value); denominator += value; }
     for (auto& value : values) value /= denominator;
+}
+
+void cpu_rope(std::span<float> values, std::size_t head_count, std::size_t head_dimension,
+              std::uint64_t position, float frequency_base) {
+    if (head_count == 0 || head_dimension == 0 || head_dimension % 2 != 0 ||
+        values.size() != head_count * head_dimension)
+        throw std::invalid_argument("dimensoes invalidas para RoPE");
+    if (!(frequency_base > 0.0f)) throw std::invalid_argument("frequency_base precisa ser positivo");
+    const auto half = head_dimension / 2;
+    for (std::size_t head = 0; head < head_count; ++head) {
+        const auto base = head * head_dimension;
+        for (std::size_t i = 0; i < half; ++i) {
+            const float exponent = static_cast<float>(2 * i) / static_cast<float>(head_dimension);
+            const float angle = static_cast<float>(position) / std::pow(frequency_base, exponent);
+            const float cosine = std::cos(angle);
+            const float sine = std::sin(angle);
+            const float first = values[base + i];
+            const float second = values[base + i + half];
+            values[base + i] = first * cosine - second * sine;
+            values[base + i + half] = first * sine + second * cosine;
+        }
+    }
+}
+
+CpuKvCache::CpuKvCache(std::size_t layer_count, std::size_t max_context,
+                       std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension)
+    : max_context_(max_context), query_heads_(query_heads), kv_heads_(kv_heads),
+      head_dimension_(head_dimension), layers_(layer_count) {
+    if (layer_count == 0 || max_context == 0 || query_heads == 0 || kv_heads == 0 || head_dimension == 0)
+        throw std::invalid_argument("configuracao KV cache nao pode conter dimensao zero");
+    if (query_heads % kv_heads != 0)
+        throw std::invalid_argument("GQA exige que query_heads seja multiplo de kv_heads");
+    if (kv_heads > std::numeric_limits<std::size_t>::max() / head_dimension)
+        throw std::invalid_argument("dimensao KV excede limite");
+}
+
+void CpuKvCache::append_and_attend(std::size_t layer_index, std::size_t position,
+                                   std::span<const float> query,
+                                   std::span<const float> key,
+                                   std::span<const float> value,
+                                   std::span<float> output) {
+    if (layer_index >= layers_.size()) throw std::out_of_range("indice de camada KV fora do cache");
+    if (position >= max_context_) throw std::out_of_range("contexto excede capacidade do KV cache");
+    const auto query_width = query_heads_ * head_dimension_;
+    const auto kv_width = kv_heads_ * head_dimension_;
+    if (query.size() != query_width || output.size() != query_width || key.size() != kv_width || value.size() != kv_width)
+        throw std::invalid_argument("largura de Q/K/V nao corresponde a configuracao GQA");
+    auto& layer = layers_[layer_index];
+    const auto current_length = layer.keys.size() / kv_width;
+    if (current_length != position)
+        throw std::invalid_argument("KV cache exige posicoes sequenciais por camada");
+    layer.keys.insert(layer.keys.end(), key.begin(), key.end());
+    layer.values.insert(layer.values.end(), value.begin(), value.end());
+
+    const float scale = 1.0f / std::sqrt(static_cast<float>(head_dimension_));
+    const std::size_t heads_per_kv = query_heads_ / kv_heads_;
+    std::vector<float> scores(position + 1);
+    for (std::size_t head = 0; head < query_heads_; ++head) {
+        const auto kv_head = head / heads_per_kv;
+        const auto q_offset = head * head_dimension_;
+        const auto kv_offset = kv_head * head_dimension_;
+        for (std::size_t token = 0; token <= position; ++token) {
+            const auto token_offset = token * kv_width + kv_offset;
+            float dot = 0.0f;
+            for (std::size_t i = 0; i < head_dimension_; ++i)
+                dot += query[q_offset + i] * layer.keys[token_offset + i];
+            scores[token] = dot * scale;
+        }
+        cpu_softmax(scores);
+        std::fill(output.begin() + static_cast<std::ptrdiff_t>(q_offset),
+                  output.begin() + static_cast<std::ptrdiff_t>(q_offset + head_dimension_), 0.0f);
+        for (std::size_t token = 0; token <= position; ++token) {
+            const auto token_offset = token * kv_width + kv_offset;
+            for (std::size_t i = 0; i < head_dimension_; ++i)
+                output[q_offset + i] += scores[token] * layer.values[token_offset + i];
+        }
+    }
+}
+
+std::size_t CpuKvCache::context_length(std::size_t layer) const {
+    if (layer >= layers_.size()) throw std::out_of_range("indice de camada KV fora do cache");
+    const auto kv_width = kv_heads_ * head_dimension_;
+    return layers_[layer].keys.size() / kv_width;
 }
 
 } // namespace ynix_ai_engine

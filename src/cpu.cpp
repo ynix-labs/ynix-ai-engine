@@ -1,6 +1,7 @@
 #include "ynix_ai_engine/cpu.hpp"
 #include "ynix_ai_engine/quant.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -98,6 +99,52 @@ std::vector<float> cpu_matvec(const TensorInfo& tensor,
             }
         }
         output[row] = sum;
+    }
+    return output;
+}
+
+std::vector<float> cpu_embedding(const TensorInfo& tensor,
+                                 std::span<const std::byte> weights,
+                                 std::uint32_t token_id) {
+    if (tensor.dimensions.size() < 2)
+        throw std::invalid_argument("embedding exige tensor com dimensoes [hidden, vocab]: " + tensor.name);
+    const auto width = static_cast<std::size_t>(tensor.dimensions[0]);
+    const auto vocabulary = tensor.dimensions[1];
+    if (width == 0) throw std::invalid_argument("embedding tem largura zero: " + tensor.name);
+    if (token_id >= vocabulary) throw std::out_of_range("token ID excede vocabulario do embedding");
+
+    std::size_t row_bytes{};
+    if (tensor.type == 12 || tensor.type == 14) {
+        if (width % 256 != 0) throw std::invalid_argument("embedding quantizado exige hidden multiplo de 256");
+        row_bytes = (width / 256) * (tensor.type == 12 ? 144 : 210);
+    } else if (tensor.type == 0 || tensor.type == 1) {
+        row_bytes = width * (tensor.type == 0 ? 4 : 2);
+    } else {
+        throw std::invalid_argument("embedding CPU ainda nao suporta " + tensor_type_name(tensor.type));
+    }
+    if (token_id > std::numeric_limits<std::size_t>::max() / row_bytes ||
+        (static_cast<std::size_t>(token_id) + 1) * row_bytes > weights.size())
+        throw std::invalid_argument("buffer de pesos menor que a linha de embedding");
+
+    const auto row = weights.subspan(static_cast<std::size_t>(token_id) * row_bytes, row_bytes);
+    std::vector<float> output(width);
+    if (tensor.type == 0) {
+        for (std::size_t i = 0; i < width; ++i) output[i] = std::bit_cast<float>(read_u32(row, i * 4));
+    } else if (tensor.type == 1) {
+        for (std::size_t i = 0; i < width; ++i) {
+            const auto bits = static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(row[i * 2])) |
+                              static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(row[i * 2 + 1]) << 8);
+            output[i] = half_to_float(bits);
+        }
+    } else {
+        std::array<float, 256> decoded{};
+        const auto block_bytes = tensor.type == 12 ? std::size_t{144} : std::size_t{210};
+        for (std::size_t block = 0; block < width / 256; ++block) {
+            const auto bytes = row.subspan(block * block_bytes, block_bytes);
+            if (tensor.type == 12) dequantize_q4_k(bytes, decoded);
+            else dequantize_q6_k(bytes, decoded);
+            std::copy(decoded.begin(), decoded.end(), output.begin() + static_cast<std::ptrdiff_t>(block * 256));
+        }
     }
     return output;
 }

@@ -10,7 +10,7 @@ Engine de inferencia local, iniciada como projeto C++20 independente.
 
 ## Estado
 
-A engine le cabecalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Os decodificadores Q4_K/Q6_K, multiplicacao matriz-vetor em Q4_K/Q6_K/F16/F32 e primitivas RMSNorm, SiLU e softmax para CPU estao implementados. Tambem ha um primeiro tokenizer BPE byte-level para vocabularios GPT-2 em GGUF. Ainda nao executa inferencia completa: o tokenizer precisa de validacao contra os modelos-alvo, e RoPE, atencao, KV cache, amostragem e integracao do grafo precisam ser concluidos; depois virao os kernels Vulkan e a distribuicao entre CPU e GPU.
+A engine le cabecalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Os decodificadores Q4_K/Q6_K, GEMV em Q4_K/Q6_K/F16/F32, busca de embeddings, RMSNorm, SiLU, softmax, RoPE, atencao GQA e KV cache estao implementados como primitivas CPU. Tambem ha um primeiro tokenizer BPE byte-level para vocabularios GPT-2 em GGUF. Ainda nao executa inferencia completa: tokenizer, operadores e KV cache precisam de validacao numerica; falta integrar o grafo Qwen, templates de conversa, sampling e CLI de geracao. Depois virao kernels Vulkan e distribuicao CPU/GPU.
 
 O projeto nao depende do runtime llama.cpp. O `llama.cpp` instalado em `V:\Dev\llama` pode ser usado localmente como referencia de resultados e desempenho durante o desenvolvimento.
 
