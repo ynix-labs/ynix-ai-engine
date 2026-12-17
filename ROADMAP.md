@@ -19,8 +19,8 @@ Consideramos a engine 100% pronta quando todos os criterios de aceite abaixo for
 ## Etapas
 
 1. **Fundacao GGUF e CPU** — parser, mapeamento, decodificadores Q4_K/Q6_K, GEMV F16/F32 e operadores RMSNorm/SiLU/softmax; falta validacao numerica.
-2. **Tokenizer e conversa** — em andamento: arrays GGUF preservados e primeiro BPE byte-level; falta validar IDs e implementar templates de chat.
-3. **Forward Qwen na CPU** — em andamento: busca de embeddings, GEMV, RMSNorm, SiLU, softmax, RoPE, atencao GQA e KV cache estao como primitivas; falta compor o grafo Qwen, tratar normas Q/K e validar as dimensoes/configuracoes reais.
+2. **Tokenizer e conversa** — em andamento: arrays GGUF preservados, BPE byte-level e formatacao conversacional minima no comando experimental; falta validar IDs e implementar os templates exatos dos modelos.
+3. **Forward Qwen na CPU** — em andamento: busca de embeddings, GEMV, RMSNorm, SiLU, softmax, RoPE, atencao GQA e KV cache estao compostos em um forward incremental Qwen2/Qwen3. Falta validar numericamente as dimensoes/configuracoes e comparar logits com a referencia.
 4. **Validacao numerica** — fixtures pequenas e comparacao de cada operacao/logits com a referencia.
 5. **Vulkan e modo hibrido** — kernels, memoria, sincronizacao e estrategia de offload para RX 580.
 6. **Entrega** — CLI de chat/geracao, documentacao, desempenho e todos os criterios de aceite completos.

@@ -18,4 +18,7 @@ std::vector<float> cpu_embedding(const TensorInfo& tensor,
                                  std::span<const std::byte> weights,
                                  std::uint32_t token_id);
 
+std::vector<float> cpu_load_vector(const TensorInfo& tensor,
+                                   std::span<const std::byte> values);
+
 } // namespace ynix_ai_engine

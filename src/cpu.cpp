@@ -149,4 +149,30 @@ std::vector<float> cpu_embedding(const TensorInfo& tensor,
     return output;
 }
 
+std::vector<float> cpu_load_vector(const TensorInfo& tensor,
+                                   std::span<const std::byte> values) {
+    std::size_t count = 1;
+    for (const auto dimension : tensor.dimensions) {
+        if (dimension > std::numeric_limits<std::size_t>::max() / count)
+            throw std::invalid_argument("vetor GGUF excede limite: " + tensor.name);
+        count *= static_cast<std::size_t>(dimension);
+    }
+    const std::size_t scalar_bytes = tensor.type == 0 ? 4 : tensor.type == 1 ? 2 : 0;
+    if (scalar_bytes == 0)
+        throw std::invalid_argument("vetor CPU exige F32 ou F16: " + tensor.name);
+    if (count > values.size() / scalar_bytes)
+        throw std::invalid_argument("buffer menor que vetor GGUF: " + tensor.name);
+    std::vector<float> output(count);
+    if (tensor.type == 0) {
+        for (std::size_t i = 0; i < count; ++i) output[i] = std::bit_cast<float>(read_u32(values, i * 4));
+    } else {
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto bits = static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(values[i * 2])) |
+                              static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(values[i * 2 + 1]) << 8);
+            output[i] = half_to_float(bits);
+        }
+    }
+    return output;
+}
+
 } // namespace ynix_ai_engine
