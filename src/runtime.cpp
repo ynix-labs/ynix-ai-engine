@@ -184,6 +184,8 @@ QwenRuntime::QwenRuntime(const std::filesystem::path& model_path, std::size_t co
                 config_.kv_heads, read_head_dimension(model_.info(), config_)) {
     config_.head_dimension = read_head_dimension(model_.info(), config_);
     for (const auto& item : model_.info().tensors) tensors_.emplace(item.name, &item);
+    try { vulkan_ = std::make_unique<VulkanBackend>(); }
+    catch (...) { vulkan_.reset(); }
 }
 
 const TensorInfo& QwenRuntime::tensor(const std::string& name) const {
@@ -201,7 +203,11 @@ std::vector<float> QwenRuntime::vector(const std::string& name) const {
 
 std::vector<float> QwenRuntime::matvec(const std::string& name, std::span<const float> input) const {
     const auto& item = tensor(name);
-    return cpu_matvec(item, model_.tensor_data(item), input);
+    const auto data = model_.tensor_data(item);
+    if (vulkan_) {
+        if (auto output = vulkan_->try_matvec(item, data, input)) return std::move(*output);
+    }
+    return cpu_matvec(item, data, input);
 }
 
 std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_t position) {

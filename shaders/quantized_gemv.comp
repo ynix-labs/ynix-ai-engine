@@ -1,0 +1,85 @@
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer WeightBuffer { uint weights[]; };
+layout(set = 0, binding = 1, std430) readonly buffer InputBuffer { float input_values[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer OutputBuffer { float output_values[]; };
+
+layout(push_constant) uniform Parameters {
+    uint input_width;
+    uint row_count;
+    uint quant_type;
+    uint output_row_base;
+} parameters;
+
+uint load_byte(uint offset) {
+    return (weights[offset >> 2] >> ((offset & 3u) * 8u)) & 0xffu;
+}
+
+float load_half(uint offset) {
+    uint bits = load_byte(offset) | (load_byte(offset + 1u) << 8u);
+    return unpackHalf2x16(bits).x;
+}
+
+void q4_scale_min(uint block, uint index, out uint scale, out uint minimum) {
+    uint base = block + 4u;
+    if (index < 4u) {
+        scale = load_byte(base + index) & 0x3fu;
+        minimum = load_byte(base + index + 4u) & 0x3fu;
+    } else {
+        scale = (load_byte(base + index + 4u) & 0x0fu) |
+                ((load_byte(base + index - 4u) >> 6u) << 4u);
+        minimum = (load_byte(base + index + 4u) >> 4u) |
+                  ((load_byte(base + index) >> 6u) << 4u);
+    }
+}
+
+float q4_value(uint block, uint index) {
+    float d = load_half(block);
+    float dmin = load_half(block + 2u);
+    uint pair = index >> 6u;
+    uint section = (index >> 5u) & 1u;
+    uint scale;
+    uint minimum;
+    q4_scale_min(block, pair * 2u + section, scale, minimum);
+    uint packed = load_byte(block + 16u + pair * 32u + (index & 31u));
+    uint quant = section == 0u ? packed & 0x0fu : packed >> 4u;
+    return d * float(scale * quant) - dmin * float(minimum);
+}
+
+float q6_value(uint block, uint index) {
+    uint section = index >> 7u;
+    uint within = index & 127u;
+    uint group = within >> 5u;
+    uint lane = within & 31u;
+    uint ql_index = section * 64u + (group & 1u) * 32u + lane;
+    uint qh_index = 128u + section * 32u + lane;
+    uint low_byte = load_byte(block + ql_index);
+    uint high_byte = load_byte(block + qh_index);
+    uint low = (group == 0u || group == 1u) ? (low_byte & 0x0fu) : (low_byte >> 4u);
+    uint high = (high_byte >> (group * 2u)) & 0x03u;
+    int quant = int(low | (high << 4u)) - 32;
+    uint scale_index = section * 8u + group * 2u + (lane >> 4u);
+    int scale = int(load_byte(block + 192u + scale_index) << 24u) >> 24;
+    return load_half(block + 208u) * float(scale * quant);
+}
+
+void main() {
+    uint local_row = gl_GlobalInvocationID.x;
+    if (local_row >= parameters.row_count) return;
+
+    uint row_bytes = (parameters.input_width / 256u) *
+                     (parameters.quant_type == 12u ? 144u : 210u);
+    uint row_offset = local_row * row_bytes;
+    float sum = 0.0;
+    for (uint i = 0u; i < parameters.input_width; ++i) {
+        uint block_offset = row_offset + (i >> 8u) *
+                            (parameters.quant_type == 12u ? 144u : 210u);
+        float weight = parameters.quant_type == 12u
+                     ? q4_value(block_offset, i & 255u)
+                     : q6_value(block_offset, i & 255u);
+        sum += weight * input_values[i];
+    }
+    output_values[parameters.output_row_base + local_row] = sum;
+}

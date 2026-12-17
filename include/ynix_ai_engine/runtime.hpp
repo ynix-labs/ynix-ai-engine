@@ -3,8 +3,10 @@
 #include "ynix_ai_engine/model.hpp"
 #include "ynix_ai_engine/ops.hpp"
 #include "ynix_ai_engine/tokenizer.hpp"
+#include "ynix_ai_engine/vulkan_backend.hpp"
 
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <random>
 #include <span>
@@ -69,6 +71,7 @@ private:
     GgufTokenizer tokenizer_;
     QwenConfig config_;
     CpuKvCache kv_cache_;
+    std::unique_ptr<VulkanBackend> vulkan_;
     std::unordered_map<std::string, const TensorInfo*> tensors_;
 
     const TensorInfo& tensor(const std::string& name) const;

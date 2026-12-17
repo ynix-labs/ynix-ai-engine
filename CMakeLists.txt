@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ynix_ai_engine VERSION 0.2.0 LANGUAGES CXX)
+project(ynix_ai_engine VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,9 +14,14 @@ add_library(ynix_ai_engine_core STATIC
     src/ops.cpp
     src/tokenizer.cpp
     src/runtime.cpp
+    src/vulkan_backend.cpp
     src/json.cpp
+    third_party/volk/volk.c
 )
-target_include_directories(ynix_ai_engine_core PUBLIC include)
+target_include_directories(ynix_ai_engine_core PUBLIC include PRIVATE
+    third_party/volk
+    third_party/Vulkan-Headers/include
+)
 target_link_libraries(ynix_ai_engine_core PUBLIC Threads::Threads)
 
 add_executable(ynix_ai_engine src/main.cpp)
@@ -33,6 +38,10 @@ foreach(target ynix_ai_engine_core ynix_ai_engine ynix_ai_engine_server)
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endforeach()
+if(NOT MSVC)
+    set_source_files_properties(third_party/volk/volk.c PROPERTIES COMPILE_OPTIONS "-w")
+    set_source_files_properties(src/vulkan_backend.cpp PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
+endif()
 if(MINGW)
     target_link_options(ynix_ai_engine PRIVATE -municode)
     target_link_options(ynix_ai_engine_server PRIVATE -municode)

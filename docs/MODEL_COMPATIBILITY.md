@@ -30,6 +30,7 @@ Os 14 arquivos de `models/language` passaram por `inspect --validate`: GGUF v3 r
 - Templates: corrigida a interpretação de concatenação Jinja dinâmica como system prompt literal no Qwen3; há teste de regressão. O system default estático do Qwen2.5 continua aplicado.
 - Qwen3 Huihui, prompt `Oi`: 4 IDs greedy iguais à referência (`81096 0 26525 232`). Logprob do token líder Ynix `-0,050627`, referência `-0,034825`.
 - Qwen2.5 Coder 3B, prompt `Oi`: 4 IDs greedy iguais à referência (`42719 1953 0 45674`). Logprob do token líder Ynix `-0,139399`, referência `-0,139152`.
+- Vulkan na RX 580: kernels GEMV Q4_K/Q6_K foram comparados com o GEMV CPU em fixtures sintéticas; os dois modelos também geraram quatro IDs corretos pelo caminho automático GPU/CPU.
 - Suite `core`: passou após a correção do extrator dinâmico do template, além das correções anteriores de FP16 subnormal e metadados GGUF assinados.
 
 As diferenças nas logprobs dos candidatos abaixo do líder ainda precisam de tolerâncias justificadas e comparações em mais prompts. Esses resultados não certificam a compatibilidade integral dos modelos.

@@ -10,7 +10,7 @@ Engine de inferencia local, iniciada como projeto C++20 independente.
 
 ## Estado
 
-A engine lê cabeçalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Há um caminho incremental CPU para Qwen2/Qwen3 que compõe embeddings, projeções, RMSNorm, SiLU, softmax, RoPE, atenção GQA, KV cache e logits de saída. O tokenizer BPE e as CLIs experimentais `generate`, `score` e `score-raw` estão incluídos. A geração greedy de quatro tokens foi comparada com `llama.cpp` nos dois modelos-alvo e coincidiu em IDs; a distribuição numérica completa, templates de conversa além dos casos cobertos e terminação em sequências longas ainda precisam de validação. A execução pode ser lenta na CPU. Vulkan e modo híbrido ainda faltam.
+A engine lê cabeçalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Há um caminho incremental CPU para Qwen2/Qwen3 que compõe embeddings, projeções, RMSNorm, SiLU, softmax, RoPE, atenção GQA, KV cache e logits de saída. O backend Vulkan executa GEMV quantizado Q4_K/Q6_K na GPU, com fallback CPU para operações/tensores não executados na GPU. O tokenizer BPE e as CLIs experimentais `generate`, `score` e `score-raw` estão incluídos. A geração greedy de quatro tokens foi comparada com `llama.cpp` nos dois modelos-alvo e coincidiu em IDs; a distribuição numérica completa, templates além dos casos cobertos, terminação em sequências longas, planejamento de VRAM e benchmarks ainda precisam de validação. O modo híbrido completo não está pronto.
 
 O runtime e os kernels sao implementados neste projeto e nao carregam outra engine de inferencia.
 
@@ -18,6 +18,7 @@ O runtime e os kernels sao implementados neste projeto e nao carregam outra engi
 
 ```powershell
 cmake -S . -B build-gcc -G Ninja `
+  -DCMAKE_C_COMPILER=V:/Dev/scoop/apps/mingw/current/bin/gcc.exe `
   -DCMAKE_CXX_COMPILER=V:/Dev/scoop/apps/mingw/current/bin/g++.exe `
   -DCMAKE_BUILD_TYPE=Release
 cmake --build build-gcc
@@ -33,6 +34,7 @@ $chatmlPrompt = "<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n"
 & ".\build-gcc\Ynix AI Engine.exe" tokenize "caminho\modelo.gguf" "Ola mundo"
 & ".\build-gcc\Ynix AI Engine.exe" generate "caminho\modelo.gguf" "Ola, quem e voce?" 16
 & ".\build-gcc\Ynix AI Engine.exe" score "caminho\modelo.gguf" "Ola" 5
+& ".\build-gcc\Ynix AI Engine.exe" vulkan-info
 & ".\build-gcc\Ynix AI Engine.exe" score-raw "caminho\modelo.gguf" $chatmlPrompt 5 "81096,0"
 & ".\build-gcc\Ynix AI Engine.exe" diagnostics
 & ".\build-gcc\Ynix AI Engine Server.exe" --model $model --host 127.0.0.1 --port 8080
@@ -42,7 +44,9 @@ $chatmlPrompt = "<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n"
 
 O parser nao carrega os dados dos pesos para um buffer separado. Arquivos GGUF e executaveis ficam fora do controle de versao por `.gitignore`.
 
-O executavel `Ynix AI Engine Server.exe` oferece somente API HTTP e processa uma geracao por vez. `GET /api/tags` lista o modelo carregado em uma estrutura inspirada na API do Ollama. `GET /v1/models` segue o formato OpenAI: `id`, `object` e `owned_by` ficam no nivel principal; os metadados extras aparecem uma unica vez em `metadata`, organizados em `architecture`, `context` e `tokenizer`, alem de tamanho, parametros e quantizacao. O servidor tambem atende `GET /health`, `POST /v1/chat/completions` e `POST /v1/completions`. Por padrao, aceita conexoes apenas em `127.0.0.1`. Para aceitar conexoes de outras maquinas, use `--host 0.0.0.0 --api-key "uma-chave-longa"`; configure firewall/rede e TLS em um proxy reverso antes de expor o servico a internet. A API nao tem streaming ainda.
+O executável `Ynix AI Engine Server.exe` oferece somente API HTTP e processa uma geração por vez. `GET /api/tags` lista o modelo carregado em uma estrutura inspirada na API do Ollama. `GET /v1/models` segue o formato OpenAI: `id`, `object` e `owned_by` ficam no nível principal; os metadados extras aparecem uma única vez em `metadata`, organizados em `architecture`, `context` e `tokenizer`, além de tamanho, parâmetros e quantização. O servidor também atende `GET /health`, `POST /v1/chat/completions` e `POST /v1/completions`. Por padrão, aceita conexões apenas em `127.0.0.1`. Para aceitar conexões de outras máquinas, use `--host 0.0.0.0 --api-key "uma-chave-longa"`; configure firewall/rede e TLS em um proxy reverso antes de expor o serviço à internet. A API ainda não tem streaming.
+
+Consulte `/v1/models` na mesma porta informada ao iniciar `Ynix AI Engine Server.exe`. Se a porta 8080 já estiver ocupada, inicie o Ynix em outra porta, como 8082, e use essa porta na URL. O Ynix não lê arquivos de presets de outros servidores.
 
 Exemplo para consultar os metadados da API:
 

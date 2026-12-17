@@ -83,6 +83,50 @@ void test_cpu_matvec_f32() {
     near(output[1], 39, 1e-6f, "F32 matvec row one incorrect");
 }
 
+void test_vulkan_quantized_matvec() {
+    std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
+    try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
+    catch (const std::exception& error) {
+        std::cout << "Vulkan GEMV test skipped: " << error.what() << '\n';
+        return;
+    }
+    constexpr std::size_t width = 512;
+    constexpr std::size_t rows = 4;
+    constexpr std::size_t blocks_per_row = width / 256;
+    std::array<float, width> input{};
+    for (std::size_t i = 0; i < width; ++i) input[i] = std::sin(static_cast<float>(i) * 0.03125f);
+
+    for (const std::uint32_t type : {12u, 14u}) {
+        const std::size_t block_bytes = type == 12 ? 144 : 210;
+        std::vector<std::byte> weights(rows * blocks_per_row * block_bytes, std::byte{0});
+        for (std::size_t row = 0; row < rows; ++row) {
+            for (std::size_t block_index = 0; block_index < blocks_per_row; ++block_index) {
+                auto* block = weights.data() + (row * blocks_per_row + block_index) * block_bytes;
+                if (type == 12) {
+                    block[1] = std::byte{0x3c};
+                    for (std::size_t i = 4; i < 12; ++i) block[i] = std::byte{1};
+                    for (std::size_t i = 16; i < 144; ++i)
+                        block[i] = static_cast<std::byte>((i * 13u + row * 7u + block_index * 5u) & 0xffu);
+                } else {
+                    for (std::size_t i = 0; i < 128; ++i)
+                        block[i] = static_cast<std::byte>((i * 17u + row * 3u + block_index * 7u) & 0xffu);
+                    for (std::size_t i = 128; i < 192; ++i)
+                        block[i] = static_cast<std::byte>((i * 11u + row * 5u + block_index * 9u) & 0xffu);
+                    for (std::size_t i = 192; i < 208; ++i) block[i] = std::byte{1};
+                    block[209] = std::byte{0x3c};
+                }
+            }
+        }
+        const ynix_ai_engine::TensorInfo tensor{"gpu_quantized", {width, rows}, type, 0};
+        const auto expected = ynix_ai_engine::cpu_matvec(tensor, weights, input);
+        const auto actual = backend->try_matvec(tensor, weights, input);
+        require(actual.has_value(), "Vulkan quantized GEMV did not execute");
+        require(actual->size() == expected.size(), "Vulkan quantized GEMV returned wrong width");
+        for (std::size_t i = 0; i < rows; ++i)
+            near((*actual)[i], expected[i], 5e-4f, "Vulkan quantized GEMV differs from CPU reference");
+    }
+}
+
 void test_cpu_load_fp16_subnormals() {
     const std::array<std::uint16_t, 3> bits{0x0001, 0x0200, 0x8001};
     std::array<std::byte, sizeof(bits)> bytes{};
@@ -352,6 +396,7 @@ int main() {
         test_quantized_fp16_subnormal_scales();
         test_q6_k_decode();
         test_cpu_matvec_f32();
+        test_vulkan_quantized_matvec();
         test_cpu_load_fp16_subnormals();
         test_transformer_ops();
         test_gqa_kv_cache();

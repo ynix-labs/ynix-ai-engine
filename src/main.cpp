@@ -42,13 +42,32 @@ void usage() {
               << "  \"Ynix AI Engine\" score <modelo.gguf> <prompt> [top_k]\n"
               << "  \"Ynix AI Engine\" score-raw <modelo.gguf> <prompt_chatml> [top_k] [suffix_token_ids_csv]\n"
               << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids]\n"
+              << "  \"Ynix AI Engine\" vulkan-info\n"
               << "  \"Ynix AI Engine\" diagnostics\n";
 }
 }
 
 int run(int argc, char** argv) {
+    if (argc >= 2 && std::string(argv[1]) == "vulkan-info") {
+        try {
+            ynix_ai_engine::VulkanBackend backend;
+            const auto memory_gib = static_cast<double>(backend.device_local_memory_bytes()) / (1024.0 * 1024.0 * 1024.0);
+            std::cout << "Vulkan compute device: " << backend.device_name() << "\n"
+                      << "Device-local memory heaps: " << std::fixed << std::setprecision(2) << memory_gib << " GiB\n";
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "Vulkan indisponivel: " << error.what() << '\n';
+            return 1;
+        }
+    }
     if (argc >= 2 && std::string(argv[1]) == "diagnostics") {
         std::cout << "CPU worker pool: " << ynix_ai_engine::cpu_worker_count() << " threads\n";
+        try {
+            ynix_ai_engine::VulkanBackend backend;
+            std::cout << "Vulkan compute: " << backend.device_name() << '\n';
+        } catch (const std::exception& error) {
+            std::cout << "Vulkan compute unavailable: " << error.what() << '\n';
+        }
         return 0;
     }
     if (argc >= 4 && std::string(argv[1]) == "score") {

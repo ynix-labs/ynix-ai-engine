@@ -28,7 +28,7 @@ A v1.0 será considerada **100% pronta** quando todos os critérios de aceite ab
 2. **Tokenizer e conversa (em andamento):** arrays GGUF preservados e BPE byte-level comparado em casos iniciais; faltam cobertura ampla e templates/terminadores exatos.
 3. **Forward Qwen na CPU (em andamento):** caminho incremental composto; os dois modelos-alvo coincidiram nos quatro IDs greedy do prompt `Oi`. Foi corrigida a extração de template Qwen3 que confundia uma concatenação Jinja dinâmica com texto estático. Esses casos curtos não aprovam o critério completo.
 4. **Validação numérica (em andamento):** `Q4_K`/`Q6_K` comparados bloco a bloco com erro absoluto máximo `0`. A distribuição de logits do Qwen2.5 ainda diverge; comparar usando o mesmo vetor de IDs e registrar logits por etapa/camada antes de definir tolerâncias. Detalhes em `docs/NUMERICAL_VALIDATION.md`.
-5. **Vulkan e modo híbrido (pendente):** kernels `Q4_K_M` em FP32/vec4 para Polaris (RX 580), gerenciamento de VRAM, sincronização e offload por camada.
+5. **Vulkan e modo híbrido (em andamento):** shader Vulkan de GEMV `Q4_K`/`Q6_K`, cache de pesos em VRAM e fallback CPU por tensor já integrados; testes GPU contra CPU passaram na RX 580 e ambos os modelos-alvo geraram quatro IDs iguais à referência. Falta planejamento de VRAM, offload por camada configurável, desempenho e validação de fallback sob pressão de memória.
 6. **Entrega v1.0 (pendente):** streaming SSE, CLI final, documentação completa, benchmarks e validação de todos os critérios.
 
 ## Roadmap pós-v1.0: expansão e multimodal

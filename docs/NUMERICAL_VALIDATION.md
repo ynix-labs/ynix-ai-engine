@@ -33,6 +33,10 @@ Os IDs do prompt `Oi` foram comparados antes do score; os vetores de entrada cor
 | Qwen2.5-Coder | 81096 | `-2.354574` | `-2.276786` |
 | Qwen2.5-Coder | 9707 | `-3.759442` | `-4.105197` |
 
+## Vulkan
+
+O dispositivo enumerado pelo loader é `AMD Radeon RX 580 2048SP`; o driver informa 8 GiB de memória local. O shader de GEMV Q4_K/Q6_K passou comparação com a referência CPU em fixtures sintéticas (4 linhas, largura 256, tolerância absoluta `5e-4`). Após integrar o kernel, o caminho automático da CLI também gerou quatro IDs iguais à referência nos dois GGUF-alvo. Isso valida os casos medidos, não o limite de VRAM, desempenho em prompts longos nem o modo híbrido completo.
+
 O antigo valor Qwen2.5 `-0.060557` foi produzido pelo prompt incorreto antes da correção do extrator de template. Com a entrada corrigida, a logprob do token líder fica a cerca de `0.000247` da referência; outros candidatos ainda apresentam diferenças maiores. No Qwen3, a logprob do líder difere cerca de `0.015802`. A comparação numérica permanece aberta até que a distribuição completa, estados intermediários e tolerâncias sejam validados.
 
 | Modelo | `rms_norm_eps` | `rope_freq_base` | Bias Q/K/V |
