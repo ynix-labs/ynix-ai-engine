@@ -20,7 +20,7 @@ layout(push_constant) uniform Parameters {
     uint input_token_stride;
 } parameters;
 
-shared float partial_sums[128];
+shared float partial_sums[4][128];
 
 uint load_byte(uint offset) {
     return (weights[offset >> 2] >> ((offset & 3u) * 8u)) & 0xffu;
@@ -105,8 +105,10 @@ float scalar_value(uint byte_offset, uint quant_type) {
 
 void main() {
     uint local_row = gl_WorkGroupID.x;
+    bool token_tile = (parameters.input_token_stride & 0x80000000u) != 0u;
+    uint input_stride = parameters.input_token_stride & 0x7fffffffu;
     uint token_index = gl_WorkGroupID.y + parameters.token_base;
-    if (local_row >= parameters.row_count || token_index >= parameters.token_count) return;
+    if (local_row >= parameters.row_count || (!token_tile && token_index >= parameters.token_count)) return;
 
     uint row_bytes;
     if (parameters.quant_type == 0u) row_bytes = parameters.input_width * 4u;
@@ -115,6 +117,55 @@ void main() {
     else row_bytes = (parameters.input_width / 256u) *
                      (parameters.quant_type == 12u ? 144u : parameters.quant_type == 13u ? 176u : 210u);
     uint row_offset = local_row * row_bytes;
+    if (token_tile) {
+        uint first_token = token_index * 4u;
+        float sums[4] = float[4](0.0, 0.0, 0.0, 0.0);
+        for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
+            uint block_offset;
+            uint block_index = 0u;
+            float weight;
+            if (parameters.quant_type == 0u || parameters.quant_type == 1u || parameters.quant_type == 30u) {
+                block_offset = row_offset + i * (parameters.quant_type == 0u ? 4u : 2u);
+                weight = scalar_value(block_offset, parameters.quant_type);
+            } else if (parameters.quant_type == 8u) {
+                block_offset = row_offset + (i >> 5u) * 34u;
+                weight = q8_value(block_offset, i & 31u);
+            } else {
+                uint block_bytes = parameters.quant_type == 12u ? 144u : parameters.quant_type == 13u ? 176u : 210u;
+                block_offset = row_offset + (i >> 8u) * block_bytes;
+                block_index = i & 255u;
+                weight = parameters.quant_type == 12u ? q4_value(block_offset, block_index) :
+                         parameters.quant_type == 13u ? q5_value(block_offset, block_index) :
+                         q6_value(block_offset, block_index);
+            }
+            for (uint tile_token = 0u; tile_token < 4u; ++tile_token) {
+                uint current_token = first_token + tile_token;
+                if (current_token < parameters.token_count)
+                    sums[tile_token] += weight * input_values[current_token * input_stride + i];
+            }
+        }
+        for (uint tile_token = 0u; tile_token < 4u; ++tile_token)
+            partial_sums[tile_token][gl_LocalInvocationID.x] = sums[tile_token];
+        barrier();
+        for (uint stride = gl_WorkGroupSize.x / 2u; stride > 0u; stride >>= 1u) {
+            if (gl_LocalInvocationID.x < stride) {
+                for (uint tile_token = 0u; tile_token < 4u; ++tile_token)
+                    partial_sums[tile_token][gl_LocalInvocationID.x] +=
+                        partial_sums[tile_token][gl_LocalInvocationID.x + stride];
+            }
+            barrier();
+        }
+        if (gl_LocalInvocationID.x == 0u) {
+            for (uint tile_token = 0u; tile_token < 4u; ++tile_token) {
+                uint current_token = first_token + tile_token;
+                if (current_token < parameters.token_count)
+                    output_values[current_token * parameters.output_stride + parameters.output_row_base + local_row] =
+                        partial_sums[tile_token][0];
+            }
+        }
+        return;
+    }
+
     float sum = 0.0;
     for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
         uint block_offset;
@@ -134,16 +185,16 @@ void main() {
                      parameters.quant_type == 13u ? q5_value(block_offset, block_index) :
                      q6_value(block_offset, block_index);
         }
-        sum += weight * input_values[token_index * parameters.input_token_stride + i];
+        sum += weight * input_values[token_index * input_stride + i];
     }
 
-    partial_sums[gl_LocalInvocationID.x] = sum;
+    partial_sums[0][gl_LocalInvocationID.x] = sum;
     barrier();
     for (uint stride = gl_WorkGroupSize.x / 2u; stride > 0u; stride >>= 1u) {
         if (gl_LocalInvocationID.x < stride)
-            partial_sums[gl_LocalInvocationID.x] += partial_sums[gl_LocalInvocationID.x + stride];
+            partial_sums[0][gl_LocalInvocationID.x] += partial_sums[0][gl_LocalInvocationID.x + stride];
         barrier();
     }
     if (gl_LocalInvocationID.x == 0u)
-        output_values[token_index * parameters.output_stride + parameters.output_row_base + local_row] = partial_sums[0];
+        output_values[token_index * parameters.output_stride + parameters.output_row_base + local_row] = partial_sums[0][0];
 }

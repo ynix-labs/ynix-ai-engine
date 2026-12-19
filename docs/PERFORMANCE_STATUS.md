@@ -247,3 +247,11 @@ As sequências greedy repetiram nos dois modelos e houve zero fallback CPU. O li
 4. **Fusão de operações auxiliares:** avaliar `residual + RMSNorm` e RoPE fundidos ou encadeados, preservando barreiras e comparações numéricas.
 
 Esses passos dependem uns dos outros: eliminar a espera após cada projeção requer que o próximo operador consuma os dados no dispositivo; mover apenas a fence sem essa residência não remove a transferência do resultado à CPU. A validação deve continuar comparando logits/IDs com a linha de base, e os quatro itens permanecem em andamento.
+
+### GEMV Vulkan em tiles de quatro tokens — validação inicial — 19/12/2026
+
+O shader do prefill agora calcula até quatro tokens por grupo de trabalho. Para cada linha da matriz, cada lane decodifica um peso quantizado e o reutiliza nas ativações dos quatro tokens. O último tile mascara tokens ausentes. Esse kernel tiled é o primeiro passo de reutilização de pesos; ainda não é um GEMM geral com tiling multidimensional de saída.
+
+Build Release e `ctest` passaram na RX 580. Os testes comparam os resultados tiled com GEMV individual para F16, F32, Q8_0, Q4_K, Q5_K, Q6_K e tipos escalares aceitos; o caso de cinco tokens cobre um tile cheio e uma cauda de um token. Nos dois modelos-alvo, benchmarks curtos repetiram a mesma resposta entre rodadas, usaram Vulkan sem fallback CPU e mantiveram estáveis os contadores de sincronização. No prompt longo reproduzível de 551 tokens de conteúdo, uma rodada com quatro tokens de saída levou 119,58 s no Qwen3 e 87,58 s no Qwen2.5 Coder, ante 131,13 s e 91,81 s da medição anterior: reduções observadas de 8,8% e 4,6%. São amostras únicas por modelo e precisam de repetição controlada antes de serem tratadas como ganhos estáveis.
+
+O shader ainda usa uma fence por grupo de projeções, e o KV cache/atenção continuam na CPU. Portanto esta mudança não reduz as 109 esperas por passo de decode observadas na linha de base. O próximo passo é repetir os prompts longos e variar o tamanho do tile; o GEMM tiled e a residência integral do decode permanecem abertos.

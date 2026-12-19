@@ -853,6 +853,7 @@ struct VulkanBackend::Impl {
         std::size_t token_count,
         std::size_t input_width) {
         if (requests.empty() || requests.size() > 3 || token_count == 0 || input_width == 0 ||
+            input_width >= 0x80000000u ||
             token_count > UINT32_MAX || token_count > properties.limits.maxComputeWorkGroupCount[1] ||
             token_count > std::numeric_limits<std::size_t>::max() / input_width ||
             token_count * input_width != token_major_values.size()) return std::nullopt;
@@ -950,13 +951,17 @@ struct VulkanBackend::Impl {
                     static_cast<std::uint32_t>(input_width), static_cast<std::uint32_t>(item.rows),
                     static_cast<std::uint32_t>(item.tensor->type), static_cast<std::uint32_t>(item.output_base),
                     static_cast<std::uint32_t>(total_rows), static_cast<std::uint32_t>(token_count), 0,
-                    static_cast<std::uint32_t>(input_width)};
-                for (std::size_t token = 0; token < token_count; ++token) {
-                    auto token_parameters = parameters;
-                    token_parameters[6] = static_cast<std::uint32_t>(token);
+                    static_cast<std::uint32_t>(input_width) | 0x80000000u};
+                const auto token_tiles = (token_count + 3) / 4;
+                const auto max_tiles_per_dispatch = static_cast<std::size_t>(properties.limits.maxComputeWorkGroupCount[1]);
+                for (std::size_t first_tile = 0; first_tile < token_tiles; first_tile += max_tiles_per_dispatch) {
+                    auto tile_parameters = parameters;
+                    tile_parameters[6] = static_cast<std::uint32_t>(first_tile);
                     vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                                       0, sizeof(token_parameters), token_parameters.data());
-                    vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(item.rows), 1, 1);
+                                       0, sizeof(tile_parameters), tile_parameters.data());
+                    const auto tile_count = std::min(max_tiles_per_dispatch, token_tiles - first_tile);
+                    vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(item.rows),
+                                  static_cast<std::uint32_t>(tile_count), 1);
                 }
             }
             VkBufferMemoryBarrier output_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};

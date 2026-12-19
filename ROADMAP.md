@@ -50,6 +50,8 @@ A v1.0 será considerada **100% pronta** quando todos os critérios de aceite ab
 
 **Fronteira de lote verificada (19/12/2026):** um fixture de 130 tokens força blocos de 128 + 2. Nos dois fixtures, Qwen2 e Qwen3, os logits do prefill coincidiram exatamente com 130 chamadas incrementais; o caso passou com Vulkan e com `VK_ICD_FILENAMES` apontando para um ICD inexistente, cobrindo também o fallback CPU.
 
+**GEMV Vulkan tiled para quatro tokens — validação inicial (19/12/2026):** cada grupo de trabalho agora carrega/decodifica pesos de uma linha e os reutiliza nas ativações de até quatro tokens; a cauda parcial é mascarada. Build Release e testes de comparação com GEMV individual passaram para F16/F32/Q8_0/Q4_K/Q5_K/Q6_K, com cobertura de um tile completo e um token residual. Nos prompts reproduzíveis de 551 tokens, uma execução mediu 119,58 s no Qwen3 e 87,58 s no Qwen2.5, ante 131,13 s e 91,81 s anteriores. A amostra única sugere melhora, mas não fecha a validação estatística nem comprova vantagem em outros tamanhos de tile. É reutilização de pesos dentro de GEMV; GEMM tiled geral continua pendente.
+
 ## 🧭 Roadmap pós-v1.0: expansão e multimodal
 
 Os itens abaixo não bloqueiam a v1.0 e começam após fechar a validação numérica e o backend Vulkan nos dois modelos Qwen-alvo:
