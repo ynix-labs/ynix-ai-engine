@@ -7,6 +7,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <random>
@@ -46,6 +47,12 @@ struct GenerationResult {
     std::string text;
     std::vector<std::uint32_t> token_ids;
     std::string finish_reason{"length"};
+    std::size_t prompt_tokens{};
+    double prefill_seconds{};
+    double decode_seconds{};
+    std::size_t gpu_batch_submissions{};
+    std::size_t gpu_single_matvec_calls{};
+    std::size_t cpu_matvec_fallbacks{};
 };
 
 std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const GgufInfo& model);
@@ -76,11 +83,16 @@ private:
     CpuKvCache kv_cache_;
     std::unique_ptr<VulkanBackend> vulkan_;
     std::unordered_map<std::string, const TensorInfo*> tensors_;
+    mutable std::size_t gpu_batch_submissions_{};
+    mutable std::size_t gpu_single_matvec_calls_{};
+    mutable std::size_t cpu_matvec_fallbacks_{};
 
     const TensorInfo& tensor(const std::string& name) const;
     bool has_tensor(const std::string& name) const;
     std::vector<float> vector(const std::string& name) const;
     std::vector<float> matvec(const std::string& name, std::span<const float> input) const;
+    std::vector<std::vector<float>> matvec_batch(const std::vector<std::string>& names,
+                                                std::span<const float> input) const;
 };
 
 } // namespace ynix_ai_engine

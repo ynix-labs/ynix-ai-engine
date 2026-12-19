@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,6 +48,7 @@ void usage() {
               << "  \"Ynix AI Engine\" score-raw <modelo.gguf> <prompt_chatml> [top_k] [suffix_token_ids_csv]\n"
               << "  \"Ynix AI Engine\" dump-logits-raw <modelo.gguf> <prompt|-> <suffix_token_ids_csv> <saida.f32> [--context N]\n"
               << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids] [--gpu-memory-limit-mib MiB]\n"
+              << "  \"Ynix AI Engine\" benchmark <modelo.gguf> <prompt> [max_tokens=32] [runs=3]\n"
               << "  \"Ynix AI Engine\" vulkan-info\n"
               << "  \"Ynix AI Engine\" diagnostics\n";
 }
@@ -197,6 +199,7 @@ int run(int argc, char** argv) {
         try {
             const std::size_t max_tokens = argc >= 5 ? std::stoull(argv[4]) : 32;
             const bool show_ids = has_option(argc, argv, "--ids");
+            const bool show_perf = has_option(argc, argv, "--perf");
             ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096, gpu_memory_limit_bytes(argc, argv, 5)};
             ynix_ai_engine::GenerationOptions options;
             options.max_tokens = max_tokens;
@@ -207,7 +210,76 @@ int run(int argc, char** argv) {
                 std::cout << "\nGenerated IDs:";
                 for (const auto id : result.token_ids) std::cout << ' ' << id;
             }
+            if (show_perf) {
+                const double prefill_rate = result.prefill_seconds > 0.0
+                    ? static_cast<double>(result.prompt_tokens) / result.prefill_seconds : 0.0;
+                const double decode_rate = result.decode_seconds > 0.0
+                    ? static_cast<double>(result.token_ids.size()) / result.decode_seconds : 0.0;
+                std::cout << "\n\nPerformance:\n"
+                          << std::fixed << std::setprecision(2)
+                          << "  Prompt: " << result.prompt_tokens << " tokens in " << result.prefill_seconds
+                          << " s (" << prefill_rate << " tokens/s)\n"
+                          << "  Decode: " << result.token_ids.size() << " tokens in " << result.decode_seconds
+                          << " s (" << decode_rate << " tokens/s)\n"
+                          << "  Vulkan batch submissions: " << result.gpu_batch_submissions << '\n'
+                          << "  Vulkan single matvec calls: " << result.gpu_single_matvec_calls << '\n'
+                          << "  CPU matvec fallbacks: " << result.cpu_matvec_fallbacks;
+            }
             std::cout << '\n';
+        } catch (const std::exception& error) {
+            std::cerr << "Erro: " << error.what() << '\n';
+            return 1;
+        }
+        return 0;
+    }
+    if (argc >= 4 && std::string(argv[1]) == "benchmark") {
+        try {
+            const auto max_tokens = argc >= 5 ? std::stoull(argv[4]) : std::size_t{32};
+            const auto runs = argc >= 6 ? std::stoull(argv[5]) : std::size_t{3};
+            if (max_tokens == 0 || runs == 0 || runs > 100)
+                throw std::invalid_argument("max_tokens e runs devem ser positivos; runs nao pode exceder 100");
+
+            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2])};
+            ynix_ai_engine::GenerationOptions options;
+            options.max_tokens = max_tokens;
+            options.temperature = 0.0f;
+            std::vector<double> prefill_rates;
+            std::vector<double> decode_rates;
+            std::vector<std::uint32_t> expected_ids;
+            prefill_rates.reserve(runs);
+            decode_rates.reserve(runs);
+
+            std::cout << "Deterministic greedy benchmark; one model instance, " << runs << " run(s).\n";
+            std::cout << "Run\tPrompt tokens/s\tDecode tokens/s\tPrompt seconds\tDecode seconds"
+                         "\tVulkan batches\tVulkan singles\tCPU fallbacks\n";
+            for (std::size_t run_index = 0; run_index < runs; ++run_index) {
+                const auto result = runtime.generate({{"user", argv[3]}}, options);
+                if (run_index == 0) expected_ids = result.token_ids;
+                else if (result.token_ids != expected_ids)
+                    throw std::runtime_error("greedy token IDs changed between benchmark repetitions");
+                const double prompt_rate = result.prefill_seconds > 0.0
+                    ? static_cast<double>(result.prompt_tokens) / result.prefill_seconds : 0.0;
+                const double decode_rate = result.decode_seconds > 0.0
+                    ? static_cast<double>(result.token_ids.size()) / result.decode_seconds : 0.0;
+                prefill_rates.push_back(prompt_rate);
+                decode_rates.push_back(decode_rate);
+                std::cout << (run_index + 1) << '\t' << std::fixed << std::setprecision(2)
+                          << prompt_rate << '\t' << decode_rate << '\t'
+                          << result.prefill_seconds << '\t' << result.decode_seconds << '\t'
+                          << result.gpu_batch_submissions << '\t' << result.gpu_single_matvec_calls << '\t'
+                          << result.cpu_matvec_fallbacks << '\n';
+                if (run_index == 0) std::cout << "Sample response: " << result.text << '\n';
+            }
+
+            const auto steady_begin = runs > 1 ? std::size_t{1} : std::size_t{0};
+            const auto steady_count = runs - steady_begin;
+            const double mean_prefill = std::accumulate(prefill_rates.begin() + static_cast<std::ptrdiff_t>(steady_begin),
+                prefill_rates.end(), 0.0) / static_cast<double>(steady_count);
+            const double mean_decode = std::accumulate(decode_rates.begin() + static_cast<std::ptrdiff_t>(steady_begin),
+                decode_rates.end(), 0.0) / static_cast<double>(steady_count);
+            std::cout << "Steady mean (excluding first warm-up run when available): prompt "
+                      << mean_prefill << " tokens/s; decode " << mean_decode << " tokens/s\n"
+                      << "Greedy token IDs repeated identically across all runs (" << expected_ids.size() << " tokens).\n";
         } catch (const std::exception& error) {
             std::cerr << "Erro: " << error.what() << '\n';
             return 1;

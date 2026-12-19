@@ -2,6 +2,7 @@
 #include "ynix_ai_engine/cpu.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <numeric>
 #include <stdexcept>
@@ -245,9 +246,33 @@ std::vector<float> QwenRuntime::matvec(const std::string& name, std::span<const 
     const auto& item = tensor(name);
     const auto data = model_.tensor_data(item);
     if (vulkan_) {
-        if (auto output = vulkan_->try_matvec(item, data, input)) return std::move(*output);
+        if (auto output = vulkan_->try_matvec(item, data, input)) {
+            ++gpu_single_matvec_calls_;
+            return std::move(*output);
+        }
     }
+    ++cpu_matvec_fallbacks_;
     return cpu_matvec(item, data, input);
+}
+
+std::vector<std::vector<float>> QwenRuntime::matvec_batch(
+    const std::vector<std::string>& names, std::span<const float> input) const {
+    if (vulkan_ && !names.empty() && names.size() <= 3) {
+        std::vector<VulkanMatVecRequest> requests;
+        requests.reserve(names.size());
+        for (const auto& name : names) {
+            const auto& item = tensor(name);
+            requests.push_back({&item, model_.tensor_data(item)});
+        }
+        if (auto outputs = vulkan_->try_matvec_batch(requests, input)) {
+            ++gpu_batch_submissions_;
+            return std::move(*outputs);
+        }
+    }
+    std::vector<std::vector<float>> outputs;
+    outputs.reserve(names.size());
+    for (const auto& name : names) outputs.push_back(matvec(name, input));
+    return outputs;
 }
 
 std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_t position) {
@@ -261,9 +286,11 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
         const auto attention_norm = vector(prefix + "attn_norm.weight");
         cpu_rms_norm(normalized, attention_norm, config_.rms_norm_epsilon);
 
-        auto query = matvec(prefix + "attn_q.weight", normalized);
-        auto key = matvec(prefix + "attn_k.weight", normalized);
-        auto value = matvec(prefix + "attn_v.weight", normalized);
+        auto qkv = matvec_batch({prefix + "attn_q.weight", prefix + "attn_k.weight",
+                                 prefix + "attn_v.weight"}, normalized);
+        auto query = std::move(qkv[0]);
+        auto key = std::move(qkv[1]);
+        auto value = std::move(qkv[2]);
         for (auto* projection : {&query, &key, &value}) {
             const auto suffix = projection == &query ? "attn_q.bias" : projection == &key ? "attn_k.bias" : "attn_v.bias";
             const auto bias_name = prefix + suffix;
@@ -294,8 +321,9 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
         normalized = hidden;
         const auto ffn_norm = vector(prefix + "ffn_norm.weight");
         cpu_rms_norm(normalized, ffn_norm, config_.rms_norm_epsilon);
-        auto gate = matvec(prefix + "ffn_gate.weight", normalized);
-        auto up = matvec(prefix + "ffn_up.weight", normalized);
+        auto gate_up = matvec_batch({prefix + "ffn_gate.weight", prefix + "ffn_up.weight"}, normalized);
+        auto gate = std::move(gate_up[0]);
+        auto up = std::move(gate_up[1]);
         if (gate.size() != up.size()) throw std::runtime_error("gate e up com tamanhos diferentes");
         cpu_silu(gate);
         for (std::size_t i = 0; i < gate.size(); ++i) gate[i] *= up[i];
@@ -341,6 +369,9 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
                                        const std::function<void(std::string_view)>& on_token) {
     if (options.temperature < 0.0f) throw std::invalid_argument("temperature nao pode ser negativa");
     if (!(options.top_p > 0.0f && options.top_p <= 1.0f)) throw std::invalid_argument("top_p deve estar em (0, 1]");
+    gpu_batch_submissions_ = 0;
+    gpu_single_matvec_calls_ = 0;
+    cpu_matvec_fallbacks_ = 0;
     reset();
     const auto prompt_ids = tokenizer_.encode(format_chat_prompt(messages, model_.info()));
     if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
@@ -349,10 +380,14 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
 
     std::mt19937_64 random(options.seed);
     std::vector<float> logits;
+    const auto prefill_start = std::chrono::steady_clock::now();
     for (std::size_t position = 0; position < prompt_ids.size(); ++position)
         logits = forward_token(prompt_ids[position], position);
+    const auto decode_start = std::chrono::steady_clock::now();
 
     GenerationResult result;
+    result.prompt_tokens = prompt_ids.size();
+    result.prefill_seconds = std::chrono::duration<double>(decode_start - prefill_start).count();
     result.token_ids.reserve(options.max_tokens);
     std::string pending_utf8;
     for (std::size_t generated = 0; generated < options.max_tokens; ++generated) {
@@ -381,6 +416,10 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     }
     std::size_t all_consumed = 0;
     result.text = sanitize_utf8_prefix(result.text, true, all_consumed);
+    result.decode_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - decode_start).count();
+    result.gpu_batch_submissions = gpu_batch_submissions_;
+    result.gpu_single_matvec_calls = gpu_single_matvec_calls_;
+    result.cpu_matvec_fallbacks = cpu_matvec_fallbacks_;
     return result;
 }
 

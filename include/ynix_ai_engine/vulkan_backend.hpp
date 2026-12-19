@@ -11,6 +11,11 @@
 
 namespace ynix_ai_engine {
 
+struct VulkanMatVecRequest {
+    const TensorInfo* tensor{};
+    std::span<const std::byte> weights;
+};
+
 class VulkanBackend {
 public:
     // A zero budget selects 75% of the reported device-local heap for cached weights.
@@ -29,6 +34,11 @@ public:
     std::optional<std::vector<float>> try_matvec(const TensorInfo& tensor,
                                                  std::span<const std::byte> weights,
                                                  std::span<const float> input);
+    // Executes up to three independent projections sharing the same input
+    // vector in one Vulkan queue submission.
+    std::optional<std::vector<std::vector<float>>> try_matvec_batch(
+        std::span<const VulkanMatVecRequest> requests,
+        std::span<const float> input);
 
 private:
     struct Impl;

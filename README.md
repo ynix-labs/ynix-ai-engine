@@ -12,7 +12,7 @@ Os projetos locais compartilham `Documents\Models`; consulte [docs/SHARED_MODELS
 
 ## Estado
 
-A engine lê cabeçalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Há um caminho incremental CPU para Qwen2/Qwen3 que compõe embeddings, projeções, RMSNorm, SiLU, softmax, RoPE, atenção GQA, KV cache e logits de saída. O backend Vulkan executa GEMV quantizado Q4_K/Q6_K na GPU, com fallback CPU para operações/tensores não executados na GPU. O tokenizer BPE e as CLIs experimentais `generate`, `score` e `score-raw` estão incluídos. A geração greedy de quatro tokens foi comparada com `llama.cpp` nos dois modelos-alvo e coincidiu em IDs; a distribuição numérica completa, templates além dos casos cobertos, terminação em sequências longas, planejamento de VRAM e benchmarks ainda precisam de validação. O modo híbrido completo não está pronto.
+A engine lê cabeçalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Há um caminho incremental CPU para Qwen2/Qwen3 que compõe embeddings, projeções, RMSNorm, SiLU, softmax, RoPE, atenção GQA, KV cache e logits de saída. O backend Vulkan executa GEMV quantizado Q4_K/Q6_K na GPU e agrupa projeções independentes para reduzir sincronizações, com fallback CPU para operações/tensores não executados na GPU. O tokenizer BPE e as CLIs `generate`, `benchmark`, `score` e `score-raw` estão incluídos. Os quatro primeiros IDs greedy foram comparados com `llama.cpp` nos dois modelos-alvo; o benchmark local agora mede prefill/decode e detecta variação de IDs entre repetições. A taxa de decode medida na RX 580 ainda fica cerca de 3,5 vezes abaixo da referência; tolerâncias numéricas completas, templates além dos casos cobertos, terminação em sequências longas, planejamento de VRAM e modo híbrido completo permanecem em andamento.
 
 O runtime e os kernels sao implementados neste projeto e nao carregam outra engine de inferencia.
 
@@ -35,6 +35,8 @@ $chatmlPrompt = "<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n"
 & ".\build-gcc\Ynix AI Engine.exe" inspect "caminho\modelo.gguf" --tensors
 & ".\build-gcc\Ynix AI Engine.exe" tokenize "caminho\modelo.gguf" "Ola mundo"
 & ".\build-gcc\Ynix AI Engine.exe" generate "caminho\modelo.gguf" "Ola, quem e voce?" 16
+& ".\build-gcc\Ynix AI Engine.exe" generate "caminho\modelo.gguf" "Ola" 16 --perf
+& ".\build-gcc\Ynix AI Engine.exe" benchmark "caminho\modelo.gguf" "Ola" 32 3
 & ".\build-gcc\Ynix AI Engine.exe" score "caminho\modelo.gguf" "Ola" 5
 & ".\build-gcc\Ynix AI Engine.exe" vulkan-info
 & ".\build-gcc\Ynix AI Engine.exe" score-raw "caminho\modelo.gguf" $chatmlPrompt 5 "81096,0"

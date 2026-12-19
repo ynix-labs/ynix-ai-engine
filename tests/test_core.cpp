@@ -173,7 +173,34 @@ void test_vulkan_quantized_matvec() {
         require(actual->size() == expected.size(), "Vulkan quantized GEMV returned wrong width");
         for (std::size_t i = 0; i < rows; ++i)
             near((*actual)[i], expected[i], 5e-4f, "Vulkan quantized GEMV differs from CPU reference");
+
+        const ynix_ai_engine::TensorInfo half_tensor{"gpu_quantized_half", {width, rows / 2}, type, 0};
+        const auto half_weights = std::span<const std::byte>(weights).first(weights.size() / 2);
+        const auto half_expected = ynix_ai_engine::cpu_matvec(half_tensor, half_weights, input);
+        const std::array<ynix_ai_engine::VulkanMatVecRequest, 3> requests{{
+            {&tensor, weights}, {&half_tensor, half_weights}, {&tensor, weights}}};
+        const auto batch = backend->try_matvec_batch(requests, input);
+        require(batch.has_value(), "Vulkan batched quantized GEMV did not execute");
+        require(batch->size() == requests.size(), "Vulkan batched GEMV returned wrong projection count");
+        require((*batch)[0].size() == rows && (*batch)[1].size() == rows / 2 &&
+                (*batch)[2].size() == rows, "Vulkan batched GEMV returned wrong output widths");
+        for (std::size_t i = 0; i < rows; ++i) {
+            near((*batch)[0][i], expected[i], 5e-4f, "first batched Vulkan projection differs from CPU reference");
+            near((*batch)[2][i], expected[i], 5e-4f, "third batched Vulkan projection differs from CPU reference");
+        }
+        for (std::size_t i = 0; i < rows / 2; ++i)
+            near((*batch)[1][i], half_expected[i], 5e-4f, "variable-width batched projection differs from CPU reference");
     }
+
+    constexpr std::size_t chunked_rows = 65536; // Exceeds Vulkan's minimum X dispatch limit of 65535.
+    const std::vector<std::byte> chunked_weights(chunked_rows * 144, std::byte{0});
+    const ynix_ai_engine::TensorInfo chunked_tensor{"gpu_chunked", {256, chunked_rows}, 12, 0};
+    const std::array<float, 256> chunked_input{};
+    const auto chunked_result = backend->try_matvec(chunked_tensor, chunked_weights, chunked_input);
+    require(chunked_result.has_value(), "Vulkan chunked GEMV did not execute");
+    require(chunked_result->size() == chunked_rows, "Vulkan chunked GEMV returned wrong output width");
+    near((*chunked_result)[0], 0.0f, 1e-6f, "first Vulkan chunk produced nonzero output for zero weights");
+    near(chunked_result->back(), 0.0f, 1e-6f, "last Vulkan chunk produced nonzero output for zero weights");
 
     ynix_ai_engine::VulkanBackend constrained_backend(1);
     const std::vector<std::byte> fallback_weights(rows * blocks_per_row * 144, std::byte{0});
