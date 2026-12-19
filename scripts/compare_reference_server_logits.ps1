@@ -5,7 +5,8 @@
     [string] $Prompt = "<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n",
     [uint32[]] $SuffixTokenIds = @(),
     [int] $Context = 256,
-    [uint32] $GpuMemoryLimitMiB = 1
+    [uint32] $GpuMemoryLimitMiB = 1,
+    [switch] $CpuOnly
 )
 
 $ErrorActionPreference = 'Continue'
@@ -35,8 +36,22 @@ $workFile = Join-Path $env:TEMP ("ynix-reference-logits-{0}.f32" -f [guid]::NewG
 try {
     $suffixIds = $inputIds -join ','
     $dumpArguments = @('dump-logits-raw', $Model, '-', $suffixIds, $workFile, '--context', "$Context")
-    if ($GpuMemoryLimitMiB -gt 0) { $dumpArguments += @('--gpu-memory-limit-mib', "$GpuMemoryLimitMiB") }
-    & $EngineExe @dumpArguments
+    if (-not $CpuOnly -and $GpuMemoryLimitMiB -gt 0) {
+        $dumpArguments += @('--gpu-memory-limit-mib', "$GpuMemoryLimitMiB")
+    }
+    $previousIcd = $env:VK_ICD_FILENAMES
+    try {
+        if ($CpuOnly) {
+            # Disable Vulkan only for the Ynix child process. A tiny weight-cache
+            # budget is not CPU-only because smaller tensors can still hit GPU.
+            $env:VK_ICD_FILENAMES = Join-Path $env:TEMP ("ynix-vulkan-disabled-{0}.json" -f [guid]::NewGuid().ToString('N'))
+        }
+        & $EngineExe @dumpArguments
+    }
+    finally {
+        if ($null -eq $previousIcd) { Remove-Item Env:VK_ICD_FILENAMES -ErrorAction SilentlyContinue }
+        else { $env:VK_ICD_FILENAMES = $previousIcd }
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Ynix não conseguiu exportar os logits.' }
     $logitBytes = [IO.File]::ReadAllBytes($workFile)
     if (($logitBytes.Length % 4) -ne 0) { throw 'Arquivo Ynix não contém um vetor F32 válido.' }
@@ -114,7 +129,8 @@ try {
         SuffixTokenCount = $SuffixTokenIds.Count
         VocabularyEntries = $vocabulary
         ComparedEntries = $probabilities.Count
-        YnixGpuWeightCacheLimitMiB = if ($GpuMemoryLimitMiB -gt 0) { $GpuMemoryLimitMiB } else { 'automatic' }
+        Backend = if ($CpuOnly) { 'CPU (Vulkan ICD disabled)' } elseif ($GpuMemoryLimitMiB -gt 0) { "Vulkan cache limited to $GpuMemoryLimitMiB MiB with CPU fallback" } else { 'Vulkan automatic budget' }
+        GpuWeightCacheLimitMiB = if ($CpuOnly) { 'not applicable' } elseif ($GpuMemoryLimitMiB -gt 0) { $GpuMemoryLimitMiB } else { 'automatic' }
         YnixTopId = $ynixTop
         ReferenceTopId = $referenceTop
         TopIdsMatch = ($ynixTop -eq $referenceTop)

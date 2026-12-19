@@ -143,6 +143,15 @@ Com o `llama-server` local em CPU e o mesmo prompt ChatML, comparei cada posiç�
 
 Também repeti esse terceiro passo com o loader Vulkan deliberadamente apontado para um ICD inexistente. O comando `diagnostics` confirmou `Vulkan compute unavailable: vkCreateInstance failed with VkResult -9`; ainda assim, o top ID Ynix permaneceu `26525`, contra `232` na referência, e o RMSE foi `4,1231182`. Isso confirma que desativar Vulkan não resolve o caso e que a divergência permanece no caminho CPU. Os dois caminhos Ynix discordam numericamente entre si (comparação automática Vulkan versus ICD indisponível: RMSE de logits `0,209034`, erro absoluto máximo `0,873606`, top ID `26525` em ambos), portanto a precisão das operações CPU/GPU também merece investigação separada. O texto decodificado continua igual apesar dos IDs diferentes. A causa na primeira operação/camada divergente ainda não foi localizada.
 
+O script `scripts/compare_reference_server_logits.ps1` agora aceita `-CpuOnly`, que desabilita o ICD Vulkan somente no processo Ynix lançado para exportar os logits; a saída identifica o backend efetivo. Exemplo para repetir a medição no terceiro token:
+
+```powershell
+.\scripts\compare_reference_server_logits.ps1 `
+  -ReferenceServerUrl "http://127.0.0.1:18082" `
+  -Model "caminho\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf" `
+  -SuffixTokenIds 81096,0 -Context 256 -CpuOnly
+```
+
 Exemplo de comparação reproduzível do Qwen3:
 
 ```powershell
