@@ -29,6 +29,17 @@ Os mesmos arquivos GGUF foram executados na mesma RX 580 pela CLI local do `llam
 
 A diferença de desempenho ainda é um alvo importante de otimização. O runtime continua cruzando a fronteira entre CPU e GPU após cada projeção dependente e usa GEMV no prefill do prompt; ainda não há kernels fundidos para camadas completas do Transformer nem prefill em lote. O pico de RAM/VRAM, contextos maiores e comparações controladas com mais execuções também precisam ser medidos.
 
+### Rechecagem na RX 580 — 19/12/2026
+
+Benchmark repetido no build atual, com o comando `benchmark`, prompt `Oi`, limite de oito tokens e três execuções por modelo. A primeira execução foi excluída da média aquecida. Os IDs greedy foram idênticos entre as três rodadas e o runtime registrou zero fallback de GEMV para CPU.
+
+| Modelo | Tokens de prompt | Prefill aquecido | Decode aquecido | Lotes Vulkan | GEMVs Vulkan |
+|---|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B | 9 | 4,81 tokens/s | 5,30 tokens/s | 1.152 | 1.168 |
+| Qwen2.5 Coder 3B | 30 | 6,06 tokens/s | 6,77 tokens/s | 2.664 | 2.701 |
+
+Esta rechecagem não demonstra ganho frente à medição anterior (5,71 e 6,99 tokens/s de decode). A variação reforça que oito tokens são uma amostra curta; a próxima otimização precisa reduzir as esperas CPU/GPU entre as projeções dependentes e deve ser avaliada com mais tokens e repetições antes de alegar aceleração.
+
 ## Verificação do GEMV Vulkan paralelo
 
 Em 19/12/2026, o shader Q4_K/Q6_K foi alterado de uma invocação serial por linha de saída para uma redução cooperativa com 256 lanes por grupo de trabalho. Após regenerar o SPIR-V embutido, o teste de fixture CPU/Vulkan passou na RX 580. Em seguida, cada GGUF gerou oito tokens greedy para `Oi` pela CLI:
