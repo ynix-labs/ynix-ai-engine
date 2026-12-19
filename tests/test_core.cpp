@@ -989,6 +989,12 @@ void test_generation_stops_on_eos_and_respects_token_limit() {
                 "generation did not stop at the configured token limit");
         require(result.text == "aaa" && streamed == "aaa",
                 "generation text or token callback differs from generated IDs");
+
+        options.max_tokens = std::numeric_limits<std::size_t>::max();
+        bool rejected_overflow = false;
+        try { (void)runtime.generate({{"user", "a"}}, options); }
+        catch (const std::out_of_range&) { rejected_overflow = true; }
+        require(rejected_overflow, "generation accepted a token limit that overflowed context arithmetic");
     }
 }
 

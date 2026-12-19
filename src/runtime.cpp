@@ -607,7 +607,8 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     reset();
     const auto prompt_ids = tokenizer_.encode(format_chat_prompt(messages, model_.info()));
     if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
-    if (prompt_ids.size() + options.max_tokens > config_.context_length)
+    if (prompt_ids.size() > config_.context_length ||
+        options.max_tokens > config_.context_length - prompt_ids.size())
         throw std::out_of_range("prompt e resposta excedem contexto configurado");
 
     std::mt19937_64 random(options.seed);
