@@ -254,4 +254,13 @@ O shader do prefill agora calcula até quatro tokens por grupo de trabalho. Para
 
 Build Release e `ctest` passaram na RX 580. Os testes comparam os resultados tiled com GEMV individual para F16, F32, Q8_0, Q4_K, Q5_K, Q6_K e tipos escalares aceitos; o caso de cinco tokens cobre um tile cheio e uma cauda de um token. Nos dois modelos-alvo, benchmarks curtos repetiram a mesma resposta entre rodadas, usaram Vulkan sem fallback CPU e mantiveram estáveis os contadores de sincronização. No prompt longo reproduzível de 551 tokens de conteúdo, uma rodada com quatro tokens de saída levou 119,58 s no Qwen3 e 87,58 s no Qwen2.5 Coder, ante 131,13 s e 91,81 s da medição anterior: reduções observadas de 8,8% e 4,6%. São amostras únicas por modelo e precisam de repetição controlada antes de serem tratadas como ganhos estáveis.
 
-O shader ainda usa uma fence por grupo de projeções, e o KV cache/atenção continuam na CPU. Portanto esta mudança não reduz as 109 esperas por passo de decode observadas na linha de base. O próximo passo é repetir os prompts longos e variar o tamanho do tile; o GEMM tiled e a residência integral do decode permanecem abertos.
+Repeti duas vezes cada benchmark longo. A rodada fria inclui cópia dos pesos; a segunda usa os pesos já residentes:
+
+| Modelo | Prefill frio | Prefill aquecido | Esperas no prefill frio/aquecido | Decode aquecido | IDs repetidos | Fallback CPU |
+|---|---:|---:|---:|---:|---|---:|
+| Huihui Qwen3 4B Q4_K_M | 119,21 s | 108,28 s | 687/397 | 4,00 tokens/s | sim | 0 |
+| Qwen2.5 Coder 3B Q4_K_M | 87,88 s | 79,14 s | 683/397 | 6,87 tokens/s | sim | 0 |
+
+Os IDs repetiram nas duas rodadas de cada modelo. A segunda rodada não enviou pesos ao dispositivo; o número menor de esperas no prefill (397 contra 687/683) corresponde às cópias omitidas depois do aquecimento. Frente à medição anterior de uma execução por modelo (119,58/87,58 s), os tempos frios atuais são semelhantes, enquanto os tempos aquecidos foram menores. Essa comparação entre sessões não controla variação de carga da GPU e não é uma medição A/B do shader antigo; portanto não atribuo toda a diferença ao tile.
+
+O shader ainda usa uma fence por grupo de projeções, e o KV cache/atenção continuam na CPU. Portanto esta mudança não reduz as 109 esperas por passo de decode observadas na linha de base. O GEMM tiled geral e a residência integral do decode permanecem abertos.
