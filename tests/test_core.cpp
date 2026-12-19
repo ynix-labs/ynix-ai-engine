@@ -83,6 +83,55 @@ void test_cpu_matvec_f32() {
     near(output[1], 39, 1e-6f, "F32 matvec row one incorrect");
 }
 
+void test_cpu_quantized_matvec() {
+    constexpr std::size_t width = 512;
+    constexpr std::size_t rows = 3;
+    constexpr std::size_t blocks_per_row = width / 256;
+    std::array<float, width> input{};
+    for (std::size_t i = 0; i < width; ++i)
+        input[i] = std::sin(static_cast<float>(i) * 0.03125f);
+
+    for (const std::uint32_t type : {12u, 14u}) {
+        const std::size_t block_bytes = type == 12 ? 144 : 210;
+        std::vector<std::byte> weights(rows * blocks_per_row * block_bytes, std::byte{0});
+        for (std::size_t row = 0; row < rows; ++row) {
+            for (std::size_t block_index = 0; block_index < blocks_per_row; ++block_index) {
+                auto* block = weights.data() + (row * blocks_per_row + block_index) * block_bytes;
+                if (type == 12) {
+                    block[1] = std::byte{0x3c};
+                    for (std::size_t i = 4; i < 12; ++i) block[i] = std::byte{1};
+                    for (std::size_t i = 16; i < block_bytes; ++i)
+                        block[i] = static_cast<std::byte>((i * 13u + row * 7u + block_index * 5u) & 0xffu);
+                } else {
+                    for (std::size_t i = 0; i < 128; ++i)
+                        block[i] = static_cast<std::byte>((i * 17u + row * 3u + block_index * 7u) & 0xffu);
+                    for (std::size_t i = 128; i < 192; ++i)
+                        block[i] = static_cast<std::byte>((i * 11u + row * 5u + block_index * 9u) & 0xffu);
+                    for (std::size_t i = 192; i < 208; ++i) block[i] = std::byte{1};
+                    block[209] = std::byte{0x3c};
+                }
+            }
+        }
+
+        const ynix_ai_engine::TensorInfo tensor{"cpu_quantized", {width, rows}, type, 0};
+        const auto actual = ynix_ai_engine::cpu_matvec(tensor, weights, input);
+        require(actual.size() == rows, "CPU quantized GEMV returned wrong width");
+        for (std::size_t row = 0; row < rows; ++row) {
+            float expected = 0.0f;
+            std::array<float, 256> decoded{};
+            for (std::size_t block_index = 0; block_index < blocks_per_row; ++block_index) {
+                const auto offset = (row * blocks_per_row + block_index) * block_bytes;
+                const auto block = std::span<const std::byte>(weights).subspan(offset, block_bytes);
+                if (type == 12) ynix_ai_engine::dequantize_q4_k(block, decoded);
+                else ynix_ai_engine::dequantize_q6_k(block, decoded);
+                for (std::size_t i = 0; i < decoded.size(); ++i)
+                    expected += decoded[i] * input[block_index * decoded.size() + i];
+            }
+            near(actual[row], expected, 1e-5f, "CPU quantized GEMV differs from decoded-block reference");
+        }
+    }
+}
+
 void test_vulkan_quantized_matvec() {
     std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
     try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
@@ -422,6 +471,7 @@ int main() {
         test_quantized_fp16_subnormal_scales();
         test_q6_k_decode();
         test_cpu_matvec_f32();
+        test_cpu_quantized_matvec();
         test_vulkan_quantized_matvec();
         test_cpu_load_fp16_subnormals();
         test_transformer_ops();
