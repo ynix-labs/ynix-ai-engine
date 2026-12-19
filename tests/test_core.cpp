@@ -508,6 +508,51 @@ void test_tokenizer_utf8_byte_bpe() {
     require(tokenizer.decode(ids) == "\xC3\xA1", "UTF-8 byte-level BPE round trip incorrect");
 }
 
+std::string test_utf8_codepoint(std::uint32_t codepoint) {
+    std::string out;
+    if (codepoint <= 0x7f) out.push_back(static_cast<char>(codepoint));
+    else if (codepoint <= 0x7ff) {
+        out.push_back(static_cast<char>(0xc0 | (codepoint >> 6)));
+        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+    } else {
+        out.push_back(static_cast<char>(0xe0 | (codepoint >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f)));
+        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+    }
+    return out;
+}
+
+void test_tokenizer_all_byte_values() {
+    std::vector<std::string> vocabulary;
+    vocabulary.reserve(256);
+    std::uint32_t extra = 0;
+    std::string bytes;
+    bytes.reserve(256);
+    for (std::uint32_t byte = 0; byte < 256; ++byte) {
+        const bool visible = (byte >= 33 && byte <= 126) || (byte >= 161 && byte <= 172) ||
+                             (byte >= 174 && byte <= 255);
+        vocabulary.push_back(test_utf8_codepoint(visible ? byte : 256 + extra++));
+        bytes.push_back(static_cast<char>(byte));
+    }
+
+    ynix_ai_engine::GgufInfo model;
+    model.metadata.emplace_back("tokenizer.ggml.tokens", vocabulary);
+    model.metadata.emplace_back("tokenizer.ggml.merges", std::vector<std::string>{});
+    model.metadata.emplace_back("tokenizer.ggml.token_type", std::vector<std::uint64_t>(256, 1));
+    const ynix_ai_engine::GgufTokenizer tokenizer(model);
+    const auto ids = tokenizer.encode(bytes);
+    require(ids.size() == 256, "byte-level tokenizer changed the number of bytes without merges");
+    for (std::uint32_t byte = 0; byte < 256; ++byte)
+        require(ids[byte] == byte, "byte-level tokenizer mapped a byte to the wrong vocabulary ID");
+    require(tokenizer.decode(ids) == bytes, "byte-level tokenizer did not round-trip all 256 byte values");
+    require(tokenizer.encode("").empty(), "empty text should tokenize to an empty ID sequence");
+
+    bool rejected = false;
+    try { (void)tokenizer.decode({256}); }
+    catch (const std::out_of_range&) { rejected = true; }
+    require(rejected, "tokenizer decode accepted an out-of-range ID");
+}
+
 void test_qwen2_pretokenizer_rules() {
     ynix_ai_engine::GgufInfo model;
     model.metadata.emplace_back("tokenizer.ggml.pre", std::string("qwen2"));
@@ -744,6 +789,7 @@ int main() {
         test_gqa_kv_cache();
         test_tokenizer_special_tokens();
         test_tokenizer_utf8_byte_bpe();
+        test_tokenizer_all_byte_values();
         test_qwen2_pretokenizer_rules();
         test_chat_template_default_system_message();
         test_tiny_qwen_forward(false);
