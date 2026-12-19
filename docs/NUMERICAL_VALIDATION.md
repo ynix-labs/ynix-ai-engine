@@ -73,7 +73,7 @@ Repeti a comparação de logits com prefixos de tamanhos diferentes, sempre copi
 | 64 | Huihui Qwen3 4B | 33 | `0.012319` | `1.164616` | 5,517 |
 | 64 | Qwen2.5 Coder 3B | 33 | `0.003345` | `0.857477` | 5,490 |
 
-A diferença das logprobs líderes diminui nestas amostras com prefixos maiores, enquanto o RMSE continua alto e não monotônico. Isso ainda não localiza a fonte na passagem direta nem aprova o critério numérico; são necessários logits de referência FP32 sem compressão e comparações de estados por camada.
+A diferença das logprobs líderes diminui nestas amostras com prefixos maiores, enquanto o RMSE continua alto e não monotônico. Essa tabela usa o dump comprimido descrito acima e serve como histórico; a comparação FP32 direta foi adicionada adiante. Nenhuma dessas medições localiza a primeira camada divergente.
 
 ## Vulkan
 
@@ -90,18 +90,45 @@ O dispositivo enumerado pelo loader é `AMD Radeon RX 580 2048SP`; o driver info
 
 Isso confirma a concordância dos caminhos GPU e CPU do Ynix para este prefixo. Não resolve a diferença frente aos logits do `llama.cpp` nem valida outros tokens, comprimentos ou camadas; o critério numérico continua aberto.
 
-### Logprobs de vocabulário completo
+### Distribuição completa direta por `llama-server`
 
-`dump-logits-raw` exporta o vetor de logits F32 do Ynix para IDs fixos (`-` indica prompt textual vazio). `scripts/compare_reference_logits.ps1` compara uma posição usando o dump de logprobs quantizados produzido por `llama-perplexity`. O script lê os IDs do próprio arquivo de referência e os envia ao Ynix sem retokenização; assim ambos recebem exatamente o mesmo prefixo. As logprobs da referência são compactadas em 16 bits e limitadas à cauda `-16`, portanto esta comparação mede a distribuição representável pelo arquivo, não igualdade bit a bit dos logits brutos. Ambos os caminhos foram forçados à CPU (orçamento Vulkan de 1 MiB), com contexto 64 e prefixo de 33 IDs, usando o corpus repetível de `Oi` separado por espaços.
+O script `scripts/compare_reference_server_logits.ps1` consulta o endpoint local `/tokenize` e compara os IDs com o tokenizer Ynix. Depois envia essa sequência explícita de IDs ao endpoint `/completion` com `n_probs=200000`, que retorna a distribuição completa do vocabulário em logprobs FP32. Isso evita a quantização uint16 e o corte em `-16` do arquivo de `llama-perplexity`. A API documenta `n_probs` como o limite de candidatos e o servidor limita a resposta ao tamanho do vocabulário ([documentação do servidor](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md), [implementação do quantizador de perplexity](https://github.com/ggml-org/llama.cpp/blob/master/tools/perplexity/perplexity.cpp#L2299)). O Ynix roda com o cache de pesos Vulkan limitado a `1 MiB`; tensores que excedem esse limite recorrem à CPU, mas tensores menores ainda podem usar Vulkan, portanto esta coleta não é estritamente CPU-only.
+
+Inicie o `llama-server` local com o modelo correspondente, por exemplo:
+
+```powershell
+llama-server.exe -m "caminho\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf" --host 127.0.0.1 --port 18082 -ngl 0 -c 256 -t 8 --no-webui
+```
+
+Em outro terminal, rode:
+
+```powershell
+.\scripts\compare_reference_server_logits.ps1 `
+  -ReferenceServerUrl "http://127.0.0.1:18082" `
+  -Model "caminho\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf"
+```
+
+Para Qwen2.5, passe no parâmetro `-Prompt` o template exato, incluindo a mensagem de sistema estática lida do GGUF. A rodada reproduzível com o prompt `Oi` gerou:
+
+| Modelo e contexto | IDs líderes | Logprob líder Ynix / referência | Erro absoluto líder | RMSE das 100 maiores | RMSE de todo o vocabulário | Erro máximo |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Huihui Qwen3-4B, ChatML `Oi` sem sistema | `81096 / 81096` | `-0.0506266 / -0.0348252` | `0.0158014` | `0.2126965` | `0.2112789` | `0.9775311` |
+| Qwen2.5-Coder-3B, template com sistema e `Oi` | `42719 / 42719` | `-0.1393989 / -0.1391521` | `0.0002468` | `0.2874554` | `0.4571257` | `1.0634295` |
+
+Os 151.936 tokens foram comparados em cada linha; os IDs do prompt coincidiram antes do forward. Os tokens líderes são estáveis, mas as diferenças da distribuição completa continuam grandes, em especial em tokens de menor probabilidade. O critério de paridade numérica permanece aberto. A validação ainda cobre somente uma posição por prompt e não localiza o primeiro estado divergente por camada.
+
+### Logprobs históricas do arquivo comprimido
+
+`dump-logits-raw` exporta o vetor de logits F32 do Ynix para IDs fixos (`-` indica prompt textual vazio). `scripts/compare_reference_logits.ps1` compara uma posição usando o dump de logprobs quantizados produzido por `llama-perplexity`. O script lê os IDs do próprio arquivo de referência e os envia ao Ynix sem retokenização; assim ambos recebem exatamente o mesmo prefixo. As logprobs da referência são compactadas em 16 bits e limitadas à cauda `-16`, portanto esta comparação mede a distribuição representável pelo arquivo, não igualdade bit a bit dos logits brutos. O cache Vulkan do Ynix foi limitado a 1 MiB; tensores maiores recorrem à CPU, embora os menores ainda possam usar Vulkan. A rodada usou contexto 64 e prefixo de 33 IDs, com o corpus repetível de `Oi` separado por espaços.
 
 | Modelo | Top ID Ynix/referência | Erro absoluto da logprob do líder | Maior erro, logprob > -16 | RMSE, logprob > -16 | Itens comparados |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Huihui Qwen3 4B | `506 / 506` | `0.012319` | `6.089189` | `1.164616` | 5.517 |
 | Qwen2.5 Coder 3B | `506 / 506` | `0.003345` | `2.799549` | `0.857477` | 5.490 |
 
-Os IDs líderes coincidem, mas a comparação do restante da distribuição revela divergência numérica significativa. O RMSE inclui logprobs quantizadas acima de `-16`; por isso não deve ser interpretado como erro dos logits brutos. A divergência exige investigação no forward antes de definir tolerâncias. O critério numérico segue aberto; faltam mais posições/prompts, referência sem compressão/clipping e estados por camada.
+Os IDs líderes coincidem, mas a comparação do restante da distribuição revela divergência numérica significativa. O RMSE inclui logprobs quantizadas acima de `-16`; por isso não deve ser interpretado como erro dos logits brutos. Esses resultados foram substituídos pela comparação FP32 direta acima para medir a distribuição completa; permanecem úteis como registro histórico. Ainda faltam mais posições/prompts e estados por camada.
 
-O antigo valor Qwen2.5 `-0.060557` foi produzido pelo prompt incorreto antes da correção do extrator de template. Com a entrada corrigida, a logprob do token líder fica a cerca de `0.000247` da referência; outros candidatos ainda apresentam diferenças maiores. No Qwen3, a logprob do líder difere cerca de `0.015802`. A comparação numérica permanece aberta até que a distribuição completa, estados intermediários e tolerâncias sejam validados.
+O antigo valor Qwen2.5 `-0.060557` foi produzido pelo prompt incorreto antes da correção do extrator de template. Com a entrada corrigida, a logprob do token líder fica a cerca de `0.000247` da referência; outros candidatos ainda apresentam diferenças maiores. No Qwen3, a logprob do líder difere cerca de `0.015802`. A distribuição completa foi medida na seção direta acima; a validação numérica permanece aberta até que posições adicionais, estados intermediários e tolerâncias sejam analisados.
 
 | Modelo | `rms_norm_eps` | `rope_freq_base` | Bias Q/K/V |
 | --- | ---: | ---: | --- |
@@ -112,9 +139,9 @@ A igualdade dos IDs gerados em um prompt curto não aprova o forward completo ne
 
 ## Próximas verificações
 
-1. Comparar a distribuição completa do próximo token nos dois Qwen, não somente os cinco maiores candidatos.
-2. Registrar logits por etapa de geração e por camada para estabelecer tolerâncias numéricas reproduzíveis.
-3. Repetir as comparações dos dois modelos-alvo em prompts curtos e longos, incluindo terminadores e limite de contexto.
+1. Repetir a distribuição FP32 completa em várias posições e prompts dos dois modelos-alvo, incluindo geração de terminadores e prompts longos.
+2. Registrar estados intermediários por camada para localizar a primeira divergência e estabelecer tolerâncias numéricas reproduzíveis.
+3. Comparar as mesmas sequências nos caminhos CPU e Vulkan, registrando a memória e o backend efetivamente usados.
 4. Só depois de fechar o core Qwen, iniciar a arquitetura `llama` da etapa pós-v1.0.
 
 ## 🔗 Navegação

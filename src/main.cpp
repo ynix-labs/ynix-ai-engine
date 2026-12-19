@@ -183,7 +183,8 @@ int run(int argc, char** argv) {
             }
             const auto budget = gpu_memory_limit_bytes(argc, argv, 6);
             ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), context, budget};
-            const auto logits = runtime.evaluate_raw_prompt(argv[3], suffix_ids);
+            const std::string_view prompt = std::string_view(argv[3]) == "-" ? std::string_view{} : argv[3];
+            const auto logits = runtime.evaluate_raw_prompt(prompt, suffix_ids);
             std::ofstream output(utf8_path(argv[5]), std::ios::binary | std::ios::trunc);
             if (!output) throw std::runtime_error("nao foi possivel criar arquivo de logits");
             output.write(reinterpret_cast<const char*>(logits.data()),
