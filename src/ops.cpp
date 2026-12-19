@@ -36,13 +36,15 @@ void cpu_rope(std::span<float> values, std::size_t head_count, std::size_t head_
         throw std::invalid_argument("dimensoes invalidas para RoPE");
     if (!(frequency_base > 0.0f)) throw std::invalid_argument("frequency_base precisa ser positivo");
     const auto half = head_dimension / 2;
-    for (std::size_t head = 0; head < head_count; ++head) {
-        const auto base = head * head_dimension;
-        for (std::size_t i = 0; i < half; ++i) {
-            const float exponent = static_cast<float>(2 * i) / static_cast<float>(head_dimension);
-            const float angle = static_cast<float>(position) / std::pow(frequency_base, exponent);
-            const float cosine = std::cos(angle);
-            const float sine = std::sin(angle);
+    // RoPE frequencies depend on the position and pair index, not on the head.
+    // Compute each transcendental pair once and reuse it across every head.
+    for (std::size_t i = 0; i < half; ++i) {
+        const float exponent = static_cast<float>(2 * i) / static_cast<float>(head_dimension);
+        const float angle = static_cast<float>(position) / std::pow(frequency_base, exponent);
+        const float cosine = std::cos(angle);
+        const float sine = std::sin(angle);
+        for (std::size_t head = 0; head < head_count; ++head) {
+            const auto base = head * head_dimension;
             const float first = values[base + i];
             const float second = values[base + i + half];
             values[base + i] = first * cosine - second * sine;

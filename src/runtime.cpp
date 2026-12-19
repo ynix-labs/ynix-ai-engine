@@ -240,12 +240,12 @@ float softplus(float x) { return x > 20.0f ? x : std::log1p(std::exp(x)); }
 void qwen35_rope_partial(std::span<float> values, std::size_t heads, std::size_t head_dim,
                          std::size_t rotary_dim, std::size_t position, float base) {
     const std::size_t half = rotary_dim / 2;
-    for (std::size_t head = 0; head < heads; ++head) {
-        const auto offset = head * head_dim;
-        for (std::size_t i = 0; i < half; ++i) {
-            const float angle = static_cast<float>(position) /
-                std::pow(base, static_cast<float>(2 * i) / static_cast<float>(rotary_dim));
-            const float c = std::cos(angle), s = std::sin(angle);
+    for (std::size_t i = 0; i < half; ++i) {
+        const float angle = static_cast<float>(position) /
+            std::pow(base, static_cast<float>(2 * i) / static_cast<float>(rotary_dim));
+        const float c = std::cos(angle), s = std::sin(angle);
+        for (std::size_t head = 0; head < heads; ++head) {
+            const auto offset = head * head_dim;
             const float a = values[offset + i], b = values[offset + i + half];
             values[offset + i] = a * c - b * s;
             values[offset + i + half] = a * s + b * c;

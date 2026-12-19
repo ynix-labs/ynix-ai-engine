@@ -29,6 +29,12 @@ Os mesmos arquivos GGUF foram executados na mesma RX 580 pela CLI local do `llam
 
 A diferença de desempenho ainda é um alvo importante de otimização. O runtime continua cruzando a fronteira entre CPU e GPU após cada projeção dependente e usa GEMV no prefill do prompt; ainda não há kernels fundidos para camadas completas do Transformer nem prefill em lote. O benchmark já registra working set, commit e alocações device-local do engine nos dois modelos-alvo; contextos maiores, pressão/fallback de VRAM e comparações controladas com mais execuções ainda precisam ser medidos.
 
+### Reuso dos fatores trigonométricos do RoPE
+
+O RoPE da CPU agora calcula seno, cosseno e potência uma vez por par rotativo e reutiliza os fatores em todas as cabeças. Antes, o mesmo cálculo era repetido para cada cabeça, apesar de depender somente da posição, dimensão e base. A alteração cobre também o RoPE parcial usado na atenção completa do Qwen3.5. Um teste compara os valores multi-cabeça com a fórmula anterior e exige igualdade exata.
+
+Gerações com cache Vulkan limitado a 1 MiB preservaram os IDs greedy observados antes da alteração: 9 no Huihui Qwen3 e 11 no Qwen2.5 Coder, ambos até EOS. Em uma execução por modelo, o decode passou de 2,59 para 2,64 tokens/s no Qwen3 e de 3,03 para 3,07 no Qwen2.5. A amostra única é curta e a diferença não confirma aceleração mensurável. No Qwen3.5, a geração de oito IDs também foi exercitada após a mudança, sem comparação de tempo antes/depois. Uma medição repetida e perfis de CPU ainda são necessários.
+
 ### Pico de memória no benchmark — 19/12/2026
 
 O comando `benchmark` agora informa o pico de working set do processo, o pico de memória privada comprometida e o pico de alocações device-local feitas pelo próprio backend Vulkan. Os valores vêm das contagens de memória do Windows e dos tamanhos reais de `VkDeviceMemory` alocados pelo backend, respectivamente.

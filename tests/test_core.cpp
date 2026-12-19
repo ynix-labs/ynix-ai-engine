@@ -477,6 +477,29 @@ void test_transformer_ops() {
     ynix_ai_engine::cpu_rope(rope, 1, 2, 1, 1.0f);
     near(rope[0], std::cos(1.0f), 1e-6f, "RoPE cosine component incorrect");
     near(rope[1], std::sin(1.0f), 1e-6f, "RoPE sine component incorrect");
+
+    std::vector<float> multi_head_rope(4 * 8);
+    for (std::size_t i = 0; i < multi_head_rope.size(); ++i)
+        multi_head_rope[i] = static_cast<float>(static_cast<int>(i % 13) - 6) * 0.125f;
+    auto rope_reference = multi_head_rope;
+    constexpr std::size_t heads = 4;
+    constexpr std::size_t dimension = 8;
+    constexpr std::uint64_t position = 123;
+    constexpr float base = 1000000.0f;
+    for (std::size_t head = 0; head < heads; ++head) {
+        const auto offset = head * dimension;
+        for (std::size_t pair = 0; pair < dimension / 2; ++pair) {
+            const float exponent = static_cast<float>(2 * pair) / static_cast<float>(dimension);
+            const float angle = static_cast<float>(position) / std::pow(base, exponent);
+            const float cosine = std::cos(angle), sine = std::sin(angle);
+            const float first = rope_reference[offset + pair];
+            const float second = rope_reference[offset + pair + dimension / 2];
+            rope_reference[offset + pair] = first * cosine - second * sine;
+            rope_reference[offset + pair + dimension / 2] = first * sine + second * cosine;
+        }
+    }
+    ynix_ai_engine::cpu_rope(multi_head_rope, heads, dimension, position, base);
+    require(multi_head_rope == rope_reference, "multi-head RoPE optimization changed numeric results");
 }
 
 void test_gqa_kv_cache() {
