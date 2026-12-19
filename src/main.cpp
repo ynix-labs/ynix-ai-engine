@@ -46,6 +46,7 @@ void usage() {
               << "Uso:\n"
               << "  \"Ynix AI Engine\" inspect <modelo.gguf> [--tensors|--validate|--metadata]\n"
               << "  \"Ynix AI Engine\" tokenize <modelo.gguf> <texto>\n"
+              << "  \"Ynix AI Engine\" decode <modelo.gguf> <ids_csv>\n"
               << "  \"Ynix AI Engine\" score <modelo.gguf> <prompt> [top_k]\n"
               << "  \"Ynix AI Engine\" score-raw <modelo.gguf> <prompt_chatml> [top_k] [suffix_token_ids_csv]\n"
               << "  \"Ynix AI Engine\" dump-logits-raw <modelo.gguf> <prompt|-> <suffix_token_ids_csv> <saida.f32> [--context N]\n"
@@ -334,6 +335,25 @@ int run(int argc, char** argv) {
             std::cout << "Vocabulario: " << tokenizer.vocabulary_size() << " tokens\nIDs:";
             for (const auto id : ids) std::cout << ' ' << id;
             std::cout << "\nTexto decodificado: " << tokenizer.decode(ids) << '\n';
+        } catch (const std::exception& error) {
+            std::cerr << "Erro: " << error.what() << '\n';
+            return 1;
+        }
+        return 0;
+    }
+    if (argc >= 4 && std::string(argv[1]) == "decode") {
+        try {
+            const auto info = ynix_ai_engine::read_gguf(utf8_path(argv[2]));
+            const ynix_ai_engine::GgufTokenizer tokenizer(info);
+            const auto ids = parse_token_ids(argv[3]);
+            const auto decoded = tokenizer.decode(ids);
+            std::cout << "IDs:";
+            for (const auto id : ids) std::cout << ' ' << id;
+            std::cout << "\nTexto decodificado: " << decoded << "\nBytes UTF-8:";
+            for (const auto value : decoded)
+                std::cout << ' ' << std::hex << std::setw(2) << std::setfill('0')
+                          << static_cast<unsigned int>(static_cast<unsigned char>(value));
+            std::cout << std::dec << '\n';
         } catch (const std::exception& error) {
             std::cerr << "Erro: " << error.what() << '\n';
             return 1;

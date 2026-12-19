@@ -8,7 +8,7 @@ Este registro acompanha comparações do runtime CPU com `llama.cpp`, usado apen
 
 O caminho CPU de `Q4_K` quantiza cada bloco de 256 ativações para `Q8_K` antes do produto escalar, seguindo o formato intermediário usado pelo [backend CPU do GGML](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-cpu/quants.c) e sua [quantização de referência Q8_K](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-quants.c). Os demais tipos mantêm o caminho atual. O teste sintético compara esse resultado com os pesos desquantizados e ativações quantizadas, além de manter testes separados para o caminho F32 do Vulkan.
 
-Essa mudança, isoladamente, não resolveu a divergência do terceiro token do Huihui Qwen3. Com cache de pesos Vulkan limitado a 1 MiB, após os IDs comuns `81096 0`, o Ynix ainda escolheu `26525` e a referência `232`; o RMSE de logprobs do vocabulário completo foi `4,1231182` e o erro absoluto máximo `30,3741972`. O limite força os pesos grandes para a CPU, mas não garante uma execução exclusivamente CPU. No primeiro token, as medições anteriores com backend Vulkan tiveram top ID igual (`81096`) e RMSE total próximo de `0,21128`. Portanto, a quantização de ativações não explica a divergência observada; comparar estados intermediários por camada segue como próxima investigação. O teste automatizado `ctest` passou após a mudança.
+Uma comparação reproduzível de geração revelou um erro no validador: `completion_probabilities` pode agrupar bytes UTF-8 incompletos e não serve sempre para reconstruir a sequência de IDs. No Qwen3, o emoji é produzido pelos tokens `26525 232`, mas a linha de probabilidades aparece associada ao token final `232`. A sequência correta vem de `response.tokens`. Com essa fonte, CPU-only e Vulkan automático geraram os mesmos nove IDs do Qwen3 até EOS. Os resultados anteriores que apontavam divergência após `81096 0` e RMSE `4,12` comparavam posições diferentes e estão invalidados. O comparador de logits agora verifica o alinhamento entre o primeiro ID gerado e a linha de probabilidades e recusa esse caso de agregação UTF-8. A comparação numérica segue aberta para posições alinhadas e estados intermediários.
 
 ## Qwen3.5 Claude Opus abliterated
 
@@ -16,7 +16,7 @@ O comparador agora solicita `n_probs` igual ao tamanho do vocabulário do GGUF, 
 
 ## Validação do MLP Vulkan fundido
 
-O kernel combinado executa projeções gate/up, SwiGLU e down em uma submissão e permite quantização diferente por matriz. Fixtures Q4_K uniforme e misto Q4_K/Q6_K comparam a saída com os operadores CPU e passam com tolerância absoluta `2e-4`. Nos modelos completos, oito IDs greedy do Qwen2.5 coincidiram exatamente com a referência depois da mudança. O Qwen3 continua divergindo no terceiro ID como antes; o prefixo produzido pelo Ynix permaneceu estável. A fusão não fecha a validação numérica por camada nem substitui a comparação completa dos logits.
+O kernel combinado executa projeções gate/up, SwiGLU e down em uma submissão e permite quantização diferente por matriz. Fixtures Q4_K uniforme e misto Q4_K/Q6_K comparam a saída com os operadores CPU e passam com tolerância absoluta `2e-4`. A comparação corrigida de `response.tokens` confirmou correspondência exata até EOS nos dois modelos-alvo: nove IDs no Qwen3 e onze no Qwen2.5 Coder, em CPU-only. O Qwen3 também coincidiu no caminho Vulkan automático. A fusão não fecha a validação numérica por camada nem substitui a comparação completa dos logits.
 
 ## 🔬 Procedimento
 
@@ -56,7 +56,7 @@ Para comparar uma distribuição completa, use o comparador opcional (ele chama 
 
 ### Correção do template Qwen3
 
-O extrator de mensagem padrão identificava um trecho de concatenação Jinja (`messages[0].content`) como se fosse texto estático. A CLI acabava avaliando um prompt diferente do endpoint de referência. O extrator agora aceita somente texto literal e ignora essa expressão dinâmica; um teste automatizado cobre esse caso. A comparação antiga de quatro IDs para Qwen3 foi posteriormente contradita pelo teste greedy passo a passo com a versão atual do `llama-server`: os dois primeiros IDs coincidem e o terceiro diverge. O Qwen2.5 Coder coincide nos 11 IDs de sua resposta curta.
+O extrator de mensagem padrão identificava um trecho de concatenação Jinja (`messages[0].content`) como se fosse texto estático. A CLI acabava avaliando um prompt diferente do endpoint de referência. O extrator agora aceita somente texto literal e ignora essa expressão dinâmica; um teste automatizado cobre esse caso. A suposta divergência do terceiro ID do Qwen3 também foi um erro do comparador, que usava `completion_probabilities` em vez da sequência bruta `response.tokens`. Com o template correto e a fonte de IDs corrigida, os nove IDs do Qwen3 e os onze IDs do Qwen2.5 Coder coincidem com a referência até EOS `151645`.
 
 ### Correção da pré-tokenização Qwen2
 
@@ -91,7 +91,7 @@ A diferença das logprobs líderes diminui nestas amostras com prefixos maiores,
 
 ## Vulkan
 
-O dispositivo enumerado pelo loader é `AMD Radeon RX 580 2048SP`; o driver informa 8 GiB de memória local. O shader de GEMV Q4_K/Q6_K passou comparação com a referência CPU em fixtures sintéticas (4 linhas, largura 256, tolerância absoluta `5e-4`). Na geração atual, Qwen2.5 Coder coincidiu por 11 IDs; Qwen3 Huihui divergiu no terceiro ID, mesmo que a resposta curta decodificada coincida. Com `--gpu-memory-limit-mib 1`, o primeiro ID coincidiu nos dois modelos. Um teste adicional do terceiro passo Qwen3, após os IDs comuns `81096 0`, encontrou o mesmo top ID (`26525`) com cache automático e com limite de 1 MiB; a referência escolheu `232`. Isso mostra que a divergência observada não é causada pelo limite de cache Vulkan, mas não localiza a operação exata.
+O dispositivo enumerado pelo loader é `AMD Radeon RX 580 2048SP`; o driver informa 8 GiB de memória local. O shader de GEMV Q4_K/Q6_K passou comparação com a referência CPU em fixtures sintéticas (4 linhas, largura 256, tolerância absoluta `5e-4`). A comparação corrigida de geração confirmou igualdade até EOS nos dois GGUF-alvo no modo CPU-only; o Qwen3 também coincidiu em Vulkan automático. A divergência anteriormente atribuída ao terceiro token resultou do alinhamento incorreto de `completion_probabilities`, não dos IDs efetivamente gerados. A comparação de logits após esse prefixo permanece indisponível por esse endpoint quando ele agrega bytes UTF-8 incompletos; o script agora identifica e recusa a posição desalinhada.
 
 ### Logits completos: GPU versus CPU
 
@@ -133,15 +133,13 @@ Os 151.936 tokens foram comparados em cada linha; os IDs do prompt coincidiram a
 
 ### Geração CLI, divergência por posição e encerramento
 
-`scripts/compare_reference_generation.ps1` compara a geração greedy do comando `generate` com `/completion`, após confirmar que os IDs do prompt coincidem. No Qwen2.5 Coder, os 11 IDs e o texto da resposta coincidiram; ambos encerraram com o token de fim de turno `151645`. No Huihui Qwen3, a divergência começa no terceiro ID: Ynix escolheu `26525` (prefixo UTF-8 do emoji) e a referência escolheu `232` (o emoji completo). Os dois caminhos decodificaram exatamente `Oi! 😊 Como vai? 😊` e terminaram com o token `151645`; Ynix precisou de dois IDs para o emoji e a referência usou um.
+`scripts/compare_reference_generation.ps1` compara a geração greedy do comando `generate` com `/completion`, após confirmar que os IDs do prompt coincidem. O comparador agora solicita `return_tokens=true` e usa `response.tokens`; `completion_probabilities` pode agrupar fragmentos UTF-8 e não é uma fonte confiável para reconstruir IDs. No Qwen2.5 Coder, os 11 IDs e o texto coincidiram até EOS `151645`. No Huihui Qwen3, os nove IDs também coincidiram até EOS `151645`, tanto com Vulkan automático quanto com Vulkan desativado. A sequência do emoji é `26525 232` nos dois runtimes e decodifica como `😊`.
 
-Para o Qwen3, comparei também a distribuição completa depois do prefixo de resposta comum `81096 0`. O top ID do Ynix foi `26525`, o da referência `232`; o RMSE das logprobs dos 151.936 tokens foi `4,0174332` e o maior erro absoluto foi `30,373392`. Repetir com cache Vulkan automático e limitado a `1 MiB` produziu o mesmo top ID e RMSE (`4,0174182` no modo automático), então a diferença não vem dessa configuração de cache. Ainda falta localizar a primeira camada/operação divergente.
+As comparações anteriores de distribuição completa após `81096 0` usaram a primeira linha de `completion_probabilities` como se estivesse alinhada ao primeiro token gerado. Nesse caso, o `llama-server` gerou `26525 232`, mas a linha de probabilidades reportada correspondia ao token final após agrupar os bytes do emoji. O top ID `232`, o RMSE `4,0174` e o erro máximo `30,37` dessas execuções não mediam a mesma posição do Ynix e foram invalidados. O comparador agora verifica esse alinhamento e interrompe com uma mensagem explícita; ainda é necessário obter logits de referência por token sem agregação de bytes.
 
 ### Rechecagem por posição e backend — 19/12/2026
 
-Com o `llama-server` local em CPU e o mesmo prompt ChatML, comparei cada posição usando os IDs de continuação explícitos. A sequência fica igual no top 1 após o prompt (`81096`) e após o primeiro token (`0`); depois do prefixo comum `81096 0`, a primeira divergência é `26525` no Ynix contra `232` na referência. Após apenas `81096`, o RMSE das logprobs completas é `0,3728198` e ambos escolhem `0`. Após `81096 0`, o RMSE sobe para `4,0174214`, com os tops divergentes.
-
-Também repeti esse terceiro passo com o loader Vulkan deliberadamente apontado para um ICD inexistente. O comando `diagnostics` confirmou `Vulkan compute unavailable: vkCreateInstance failed with VkResult -9`; ainda assim, o top ID Ynix permaneceu `26525`, contra `232` na referência, e o RMSE foi `4,1231182`. Isso confirma que desativar Vulkan não resolve o caso e que a divergência permanece no caminho CPU. Os dois caminhos Ynix discordam numericamente entre si (comparação automática Vulkan versus ICD indisponível: RMSE de logits `0,209034`, erro absoluto máximo `0,873606`, top ID `26525` em ambos), portanto a precisão das operações CPU/GPU também merece investigação separada. O texto decodificado continua igual apesar dos IDs diferentes. A causa na primeira operação/camada divergente ainda não foi localizada.
+As medições por posição que dependiam de `completion_probabilities` também precisam desse cuidado: após somente `81096`, o token seguinte `0` é um token completo e a linha pode ser alinhada; após `81096 0`, a geração começa com o fragmento UTF-8 `26525`, que o servidor combina com `232` antes de retornar probabilidades. O comparador foi atualizado para pedir `return_tokens=true`, confirmar que o primeiro token bruto corresponde à linha de probabilidades e recusar as distribuições desalinhadas. Assim, as alegações anteriores de divergência de IDs e de RMSE `4,12` após `81096 0` não são válidas. As diferenças de logits no primeiro token e entre os backends em prefixos alinhados ainda requerem análise.
 
 O script `scripts/compare_reference_server_logits.ps1` agora aceita `-CpuOnly`, que desabilita o ICD Vulkan somente no processo Ynix lançado para exportar os logits; a saída identifica o backend efetivo. Exemplo para repetir a medição no terceiro token:
 
@@ -149,10 +147,12 @@ O script `scripts/compare_reference_server_logits.ps1` agora aceita `-CpuOnly`, 
 .\scripts\compare_reference_server_logits.ps1 `
   -ReferenceServerUrl "http://127.0.0.1:18082" `
   -Model "caminho\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf" `
-  -SuffixTokenIds 81096,0 -Context 256 -CpuOnly
+  -SuffixTokenIds 81096 -Context 256 -CpuOnly
 ```
 
-O comparador `scripts/compare_reference_generation.ps1` também aceita `-CpuOnly` para comparar sequências greedy com Vulkan desativado somente no processo de geração do Ynix. `-GpuMemoryLimitMiB N` limita o cache Vulkan e mantém fallback por tensor; `0` (padrão) seleciona o orçamento automático. Na rechecagem CPU-only do Huihui Qwen3 com o prompt `Oi` e oito tokens, a divergência começou no terceiro ID: Ynix `26525`, referência `232`; os IDs seguintes coincidiram até o limite da resposta. Ambos decodificaram o mesmo texto legível, mas igualdade de texto não substitui paridade de tokens ou logits.
+Com `-SuffixTokenIds 81096,0`, esse comando agora interrompe a comparação: a referência retorna os IDs gerados `26525 232`, mas agrega os bytes do emoji na linha de probabilidades do segundo ID. Essa posição exige uma interface de logits que não agrupe tokens incompletos em UTF-8.
+
+O comparador `scripts/compare_reference_generation.ps1` também aceita `-CpuOnly` para comparar sequências greedy com Vulkan desativado somente no processo de geração do Ynix. `-GpuMemoryLimitMiB N` limita o cache Vulkan e mantém fallback por tensor; `0` (padrão) seleciona o orçamento automático. Com o prompt `Oi` e `-MaxTokens 16`, a rodada CPU-only e a rodada Vulkan automática do Huihui Qwen3 coincidiram em nove IDs e EOS `151645`. No Qwen2.5 Coder, a rodada CPU-only coincidiu em onze IDs e no mesmo EOS. Esses resultados confirmam a sequência de geração nesses prompts; a comparação de logits em estados intermediários continua aberta.
 
 Exemplo de comparação reproduzível do Qwen3:
 

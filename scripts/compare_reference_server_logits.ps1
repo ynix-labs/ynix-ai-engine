@@ -72,10 +72,27 @@ try {
         presence_penalty = 0
         frequency_penalty = 0
         n_probs = $vocabulary
+        return_tokens = $true
         cache_prompt = $false
         stop = @('YnixComparisonStopSequence')
     } | ConvertTo-Json -Compress
     $response = Invoke-RestMethod -Method Post -Uri "$baseUrl/completion" -ContentType 'application/json' -Body $request -TimeoutSec 180
+    $referenceGeneratedIds = @($response.tokens | ForEach-Object { [uint32] $_ })
+    $referenceProbabilityId = $response.completion_probabilities[0].id
+    if ($referenceGeneratedIds.Count -eq 0 -or $null -eq $referenceProbabilityId) {
+        throw 'A referência não retornou token gerado e probabilidade alinhados.'
+    }
+    $referenceTokenOutput = @(& $EngineExe decode $Model ([string]$referenceGeneratedIds[0]))
+    if ($LASTEXITCODE -ne 0) { throw 'Não foi possível decodificar o primeiro token gerado pela referência.' }
+    $referenceBytesLine = $referenceTokenOutput | Where-Object { $_ -like 'Bytes UTF-8:*' } | Select-Object -Last 1
+    if (-not $referenceBytesLine) { throw 'A engine não retornou os bytes do primeiro token de referência.' }
+    $engineTokenBytes = @(($referenceBytesLine -replace '^Bytes UTF-8:\s*', '').Trim() -split '\s+' |
+        Where-Object { $_ } | ForEach-Object { [Convert]::ToInt32($_, 16) })
+    $serverTokenBytes = @($response.completion_probabilities[0].bytes | ForEach-Object { [int] $_ })
+    $tokenBytesMatch = ($engineTokenBytes -join ',') -eq ($serverTokenBytes -join ',')
+    if ($referenceGeneratedIds[0] -ne [uint32]$referenceProbabilityId -or -not $tokenBytesMatch) {
+        throw "O llama-server agregou bytes UTF-8 incompletos: token gerado $($referenceGeneratedIds[0]), mas a linha de probabilidades corresponde ao token $referenceProbabilityId. Não é possível comparar logits nessa posição por este endpoint."
+    }
     $probabilities = @($response.completion_probabilities[0].top_logprobs)
     if ($probabilities.Count -ne $vocabulary) {
         throw "Distribuição incompleta: referência retornou $($probabilities.Count) de $vocabulary tokens."

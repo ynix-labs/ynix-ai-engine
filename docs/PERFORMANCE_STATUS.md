@@ -44,7 +44,7 @@ O backend consulta `VK_EXT_memory_budget` na RX 580 e limita o cache de pesos a 
 
 Revalidação após a proteção dinâmica, com uma rodada curta de oito tokens por modelo: os IDs greedy foram repetíveis, houve zero fallback de GEMV para CPU e os resultados foram 6,17 tokens/s no Qwen3-4B e 7,88 tokens/s no Qwen2.5-Coder-3B. Working set máximo: 2.468,4/1.925,7 MiB; pico device-local do engine: 2.375,2/1.834,0 MiB, respectivamente. Uma rodada é apenas verificação funcional, não benchmark comparativo de desempenho.
 
-Validação de fallback integral em CPU com `--gpu-memory-limit-mib 1` (Qwen3) e ICD Vulkan desativado (Qwen2.5): ambos geraram oito IDs greedy sem submissões Vulkan. O Qwen3 produziu `81096 0 26525 232 45674 39486 30 26525` em 7,34 s no total, com 4.048 projeções atendidas pelo fallback; decode de 3,02 tokens/s. O comparador confirmou divergência ante o `llama-server` CPU no terceiro ID (`26525` vs. `232`), embora o texto decodificado coincida. O Qwen2.5 produziu `42719 1953 0 45674 1133 704 86059 277`, com 9.361 projeções CPU e decode de 3,55 tokens/s; os oito IDs coincidem com o prefixo validado anteriormente para esse modelo. Essas rodadas confirmam que ambos conseguem executar sem Vulkan, mas a diferença de token ainda bloqueia paridade numérica do Qwen3.
+Validação de geração CPU-only com `scripts/compare_reference_generation.ps1 -CpuOnly`: o Qwen3 produziu nove IDs até EOS e coincidiu exatamente com `llama-server`; o Qwen2.5 produziu onze IDs e também coincidiu até EOS. O Qwen3 ainda coincidiu em Vulkan automático. Os tempos de execução medidos em rodadas anteriores permanecem apenas amostras de desempenho; os resultados anteriores que apontavam divergência no terceiro ID foram invalidados porque liam IDs de `completion_probabilities`, que agrega fragmentos UTF-8. O comparador usa agora `response.tokens` para a sequência real.
 
 ### Rechecagem na RX 580 — 19/12/2026
 
@@ -77,7 +77,7 @@ O resultado aponta que o tamanho do grupo não é o gargalo dominante: o melhor 
 
 ### MLP SwiGLU fundido na GPU
 
-O caminho Vulkan agora executa gate/up, a ativação SwiGLU e down em uma única submissão, usando buffer temporário device-local. O caminho anterior continua como fallback para formatos incompatíveis ou falha de alocação. A comparação greedy confirmou os oito IDs do Qwen2.5 exatamente contra `llama-server`; no Qwen3, a sequência permaneceu igual ao comportamento anterior, incluindo a divergência conhecida no terceiro ID. Não houve fallback de GEMV para CPU.
+O caminho Vulkan agora executa gate/up, a ativação SwiGLU e down em uma única submissão, usando buffer temporário device-local. O caminho anterior continua como fallback para formatos incompatíveis ou falha de alocação. A comparação corrigida com `response.tokens` confirmou nove IDs do Qwen3 até EOS iguais à referência em Vulkan automático; no Qwen2.5, onze IDs também coincidiram em CPU-only. Não houve fallback de GEMV para CPU nas medições Vulkan anteriores.
 
 Benchmark da mesma RX 580, shader de 128 lanes, prompt `Oi`, oito tokens greedy e cinco execuções por modelo (primeira execução excluída da média):
 
@@ -90,7 +90,7 @@ O resultado reduz em cerca de 25% as chamadas isoladas de GEMV no benchmark e me
 
 ### Fusão com quantizações mistas
 
-O MLP fundido agora aceita quantizações diferentes em gate, up e down, incluindo Q4_K e Q6_K. Isso removeu a restrição que deixava metade das camadas no caminho separado. O fixture sintético Q4_K/Q6_K passou, e a geração Qwen2.5 manteve os oito IDs iguais à referência. No Qwen3, a divergência conhecida no terceiro ID permaneceu a mesma.
+O MLP fundido agora aceita quantizações diferentes em gate, up e down, incluindo Q4_K e Q6_K. Isso removeu a restrição que deixava metade das camadas no caminho separado. O fixture sintético Q4_K/Q6_K passou. A comparação corrigida confirmou igualdade dos IDs gerados até EOS no Qwen3 e no Qwen2.5; as notas anteriores de divergência do Qwen3 vinham do alinhamento incorreto de tokens em `completion_probabilities`.
 
 Nova rodada de cinco execuções no mesmo hardware e condições (primeira execução excluída da média):
 

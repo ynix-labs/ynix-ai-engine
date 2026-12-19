@@ -41,11 +41,12 @@ $referenceRequest = @{
     presence_penalty = 0
     frequency_penalty = 0
     n_probs = 1
+    return_tokens = $true
     cache_prompt = $false
     stop = @('YnixComparisonStopSequence')
 } | ConvertTo-Json -Compress
 $referenceResponse = Invoke-RestMethod -Method Post -Uri "$baseUrl/completion" -ContentType 'application/json' -Body $referenceRequest -TimeoutSec 300
-$referenceIds = @($referenceResponse.completion_probabilities | ForEach-Object { [uint32] $_.id })
+$referenceIds = @($referenceResponse.tokens | ForEach-Object { [uint32] $_ })
 $referenceTerminatorId = $null
 if ($referenceResponse.stop_type -eq 'eos' -and $referenceIds.Count -gt 0) {
     $referenceTerminatorId = $referenceIds[-1]
