@@ -20,6 +20,17 @@ curl.exe -N http://127.0.0.1:8080/v1/chat/completions `
 
 O fluxo permite que o texto apareça antes de a resposta completa terminar, mas não aumenta a velocidade de geração dos tokens. No momento, o servidor processa uma solicitação por vez; uma geração longa faz as demais aguardarem até sua conclusão.
 
+## Validação dos modelos-alvo
+
+Em 19/12/2026, os dois modelos-alvo da v1.0 foram executados pelo servidor local. Para cada um, enviei a mesma conversa duas vezes com amostragem greedy e `max_tokens: 4`: uma com `stream: true` e outra sem streaming. O texto concatenado dos eventos SSE foi idêntico ao campo `message.content`; ambos retornaram `finish_reason: "length"`, e o fluxo terminou com `data: [DONE]`.
+
+| Modelo | Texto recebido | Igual ao modo normal | `finish_reason` | `[DONE]` |
+|---|---|---:|---|---:|
+| Huihui Qwen3 4B | `Oi! 😊` | Sim | `length` | Sim |
+| Qwen2.5 Coder 3B | `Olá! Como` | Sim | `length` | Sim |
+
+Essa verificação cobre a integração HTTP/SSE e a equivalência do texto no limite configurado. Ela não substitui as comparações de logits, testes longos de geração nem benchmarks de desempenho descritos no [roadmap](../ROADMAP.md).
+
 ## 🔗 Navegação
 
 [API HTTP](API.md) · [Desempenho](PERFORMANCE_STATUS.md) · [Roadmap](../ROADMAP.md) · [Índice](README.md)
