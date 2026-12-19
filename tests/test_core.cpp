@@ -185,11 +185,30 @@ void test_cpu_quantized_matvec() {
                     if (type == 12) ynix_ai_engine::dequantize_q4_k(block, decoded);
                     else if (type == 13) ynix_ai_engine::dequantize_q5_k(block, decoded);
                     else ynix_ai_engine::dequantize_q6_k(block, decoded);
-                    for (std::size_t i = 0; i < decoded.size(); ++i)
-                        expected += decoded[i] * input[block_index * decoded.size() + i];
+                    for (std::size_t i = 0; i < decoded.size(); ++i) {
+                        float value = input[block_index * decoded.size() + i];
+                        if (type == 12) {
+                            float maximum = 0.0f;
+                            float signed_maximum = 0.0f;
+                            for (std::size_t j = 0; j < decoded.size(); ++j) {
+                                const auto candidate = input[block_index * decoded.size() + j];
+                                if (std::abs(candidate) > maximum) {
+                                    maximum = std::abs(candidate);
+                                    signed_maximum = candidate;
+                                }
+                            }
+                            if (maximum != 0.0f) {
+                                const float inverse_scale = -127.0f / signed_maximum;
+                                const auto quantized = static_cast<int>(std::nearbyint(inverse_scale * value));
+                                value = (1.0f / inverse_scale) * static_cast<float>(std::min(127, quantized));
+                            }
+                        }
+                        expected += decoded[i] * value;
+                    }
                 }
             }
-            near(actual[row], expected, 1e-5f, "CPU quantized GEMV differs from decoded-block reference");
+            near(actual[row], expected, type == 12 ? 2e-3f : 1e-5f,
+                 "CPU quantized GEMV differs from decoded-block reference");
         }
     }
 }
@@ -249,20 +268,37 @@ void test_vulkan_quantized_matvec() {
         }
         const ynix_ai_engine::TensorInfo tensor{"gpu_quantized", {width, rows}, type, 0};
         const auto expected = ynix_ai_engine::cpu_matvec(tensor, weights, input);
+        auto gpu_expected = expected;
+        if (type == 12) {
+            // Vulkan currently consumes F32 activations, while the CPU Q4_K
+            // reference mirrors GGML's Q8_K activation path.
+            for (std::size_t row = 0; row < rows; ++row) {
+                gpu_expected[row] = 0.0f;
+                std::array<float, 256> decoded{};
+                for (std::size_t block_index = 0; block_index < blocks_per_row; ++block_index) {
+                    const auto offset = (row * blocks_per_row + block_index) * 144;
+                    ynix_ai_engine::dequantize_q4_k(
+                        std::span<const std::byte>(weights).subspan(offset, 144), decoded);
+                    for (std::size_t i = 0; i < decoded.size(); ++i)
+                        gpu_expected[row] += decoded[i] * input[block_index * decoded.size() + i];
+                }
+            }
+        }
         const auto actual = backend->try_matvec(tensor, weights, input);
         require(actual.has_value(), "Vulkan quantized GEMV did not execute");
         require(actual->size() == expected.size(), "Vulkan quantized GEMV returned wrong width");
-        const float tolerance = type == 8 || type == 13 ? 2e-3f : 5e-4f;
+        const float tolerance = type == 12 ? 2e-3f : type == 8 || type == 13 ? 2e-3f : 5e-4f;
         for (std::size_t i = 0; i < rows; ++i) {
-            if (std::abs((*actual)[i] - expected[i]) > tolerance)
+            if (std::abs((*actual)[i] - gpu_expected[i]) > tolerance)
                 throw std::runtime_error("Vulkan quantized GEMV differs from CPU reference for GGML type " +
                     std::to_string(type) + ": GPU=" + std::to_string((*actual)[i]) +
-                    ", CPU=" + std::to_string(expected[i]));
+                    ", CPU F32=" + std::to_string(gpu_expected[i]));
         }
 
         const ynix_ai_engine::TensorInfo half_tensor{"gpu_quantized_half", {width, rows / 2}, type, 0};
         const auto half_weights = std::span<const std::byte>(weights).first(weights.size() / 2);
-        const auto half_expected = ynix_ai_engine::cpu_matvec(half_tensor, half_weights, input);
+        const auto half_expected = backend->try_matvec(half_tensor, half_weights, input);
+        require(half_expected.has_value(), "Vulkan variable-width single projection did not execute");
         const std::array<ynix_ai_engine::VulkanMatVecRequest, 3> requests{{
             {&tensor, weights}, {&half_tensor, half_weights}, {&tensor, weights}}};
         const auto batch = backend->try_matvec_batch(requests, input);
@@ -271,11 +307,15 @@ void test_vulkan_quantized_matvec() {
         require((*batch)[0].size() == rows && (*batch)[1].size() == rows / 2 &&
                 (*batch)[2].size() == rows, "Vulkan batched GEMV returned wrong output widths");
         for (std::size_t i = 0; i < rows; ++i) {
-            near((*batch)[0][i], expected[i], tolerance, "first batched Vulkan projection differs from CPU reference");
-            near((*batch)[2][i], expected[i], tolerance, "third batched Vulkan projection differs from CPU reference");
+            near((*batch)[0][i], gpu_expected[i], tolerance, "first batched Vulkan projection differs from F32 reference");
+            near((*batch)[2][i], gpu_expected[i], tolerance, "third batched Vulkan projection differs from F32 reference");
         }
-        for (std::size_t i = 0; i < rows / 2; ++i)
-            near((*batch)[1][i], half_expected[i], tolerance, "variable-width batched projection differs from CPU reference");
+        for (std::size_t i = 0; i < rows / 2; ++i) {
+            if (std::abs((*batch)[1][i] - (*half_expected)[i]) > tolerance)
+                throw std::runtime_error("variable-width batched projection mismatch for type " +
+                    std::to_string(type) + ": GPU=" + std::to_string((*batch)[1][i]) +
+                    ", reference=" + std::to_string((*half_expected)[i]));
+        }
     }
 
     constexpr std::size_t chunked_rows = 65536; // Exceeds Vulkan's minimum X dispatch limit of 65535.

@@ -5,6 +5,7 @@
 #include <array>
 #include <bit>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -127,6 +128,78 @@ float bfloat16_to_float(std::uint16_t bits) {
     return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16);
 }
 
+struct Q8KBlock {
+    float d{};
+    std::array<std::int8_t, 256> values{};
+    std::array<std::int16_t, 16> sums{};
+};
+
+Q8KBlock quantize_q8_k(std::span<const float, 256> input) {
+    Q8KBlock block;
+    float maximum = 0.0f;
+    float signed_maximum = 0.0f;
+    for (const auto value : input) {
+        const float magnitude = std::abs(value);
+        if (magnitude > maximum) { maximum = magnitude; signed_maximum = value; }
+    }
+    if (maximum == 0.0f) return block;
+    const float inverse_scale = -127.0f / signed_maximum;
+    block.d = 1.0f / inverse_scale;
+    for (std::size_t i = 0; i < 256; ++i) {
+        const auto quantized = static_cast<int>(std::nearbyint(inverse_scale * input[i]));
+        block.values[i] = static_cast<std::int8_t>(std::min(127, quantized));
+        block.sums[i / 16] += block.values[i];
+    }
+    return block;
+}
+
+void q4_k_scales(const std::byte* packed, std::array<std::uint8_t, 8>& scales,
+                 std::array<std::uint8_t, 8>& minima) {
+    for (int i = 0; i < 8; ++i) {
+        const auto byte = [](const std::byte* p) { return std::to_integer<std::uint8_t>(*p); };
+        if (i < 4) {
+            scales[i] = byte(packed + i) & 0x3f;
+            minima[i] = byte(packed + i + 4) & 0x3f;
+        } else {
+            scales[i] = (byte(packed + i + 4) & 0x0f) | ((byte(packed + i - 4) >> 6) << 4);
+            minima[i] = (byte(packed + i + 4) >> 4) | ((byte(packed + i) >> 6) << 4);
+        }
+    }
+}
+
+float dot_q4_k_q8_k(std::span<const std::byte, 144> weight,
+                    const Q8KBlock& input) {
+    const float d = half_to_float(static_cast<std::uint16_t>(
+        std::to_integer<std::uint8_t>(weight[0]) |
+        (std::to_integer<std::uint8_t>(weight[1]) << 8)));
+    const float dmin = half_to_float(static_cast<std::uint16_t>(
+        std::to_integer<std::uint8_t>(weight[2]) |
+        (std::to_integer<std::uint8_t>(weight[3]) << 8)));
+    std::array<std::uint8_t, 8> scales{}, minima{};
+    q4_k_scales(weight.data() + 4, scales, minima);
+    const auto* quants = weight.data() + 16;
+    float scale_sums[8]{};
+    float minimum_sum = 0.0f;
+    for (int group = 0; group < 8; ++group) {
+        int dot = 0;
+        int input_sum = 0;
+        const int base = group * 32;
+        const int packed_base = (group / 2) * 32;
+        for (int i = 0; i < 32; ++i) {
+            const auto packed = std::to_integer<std::uint8_t>(quants[packed_base + i]);
+            const int q4 = (group & 1) ? (packed >> 4) : (packed & 0x0f);
+            const int q8 = input.values[base + i];
+            dot += q4 * q8;
+            input_sum += q8;
+        }
+        scale_sums[group] = (d * input.d) * static_cast<float>(scales[group] * dot);
+        minimum_sum -= (dmin * input.d) * static_cast<float>(minima[group] * input_sum);
+    }
+    float result = minimum_sum;
+    for (const auto sum : scale_sums) result += sum;
+    return result;
+}
+
 } // namespace
 
 std::size_t cpu_worker_count() { return cpu_executor().worker_count(); }
@@ -171,6 +244,14 @@ std::vector<float> cpu_matvec(const TensorInfo& tensor,
     if (bytes_per_row != 0 && rows > static_cast<std::uint64_t>(weights.size() / bytes_per_row))
         throw std::invalid_argument("buffer de pesos menor que o tensor: " + tensor.name);
 
+    std::vector<Q8KBlock> q8k_input;
+    if (tensor.type == 12) {
+        q8k_input.resize(blocks_per_row);
+        for (std::size_t block = 0; block < blocks_per_row; ++block) {
+            const auto input_block = std::span<const float, 256>(input.data() + block * 256, 256);
+            q8k_input[block] = quantize_q8_k(input_block);
+        }
+    }
     std::vector<float> output(static_cast<std::size_t>(rows), 0.0f);
     cpu_executor().parallel_for(output.size(), [&](std::size_t row) {
         float sum = 0.0f;
@@ -180,8 +261,11 @@ std::vector<float> cpu_matvec(const TensorInfo& tensor,
             for (std::size_t block = 0; block < blocks_per_row; ++block) {
                 const auto offset = row_offset + block * block_bytes;
                 const auto quant_block = weights.subspan(offset, block_bytes);
-                if (tensor.type == 12) dequantize_q4_k(quant_block, decoded);
-                else if (tensor.type == 13) dequantize_q5_k(quant_block, decoded);
+                if (tensor.type == 12) {
+                    const auto fixed_block = std::span<const std::byte, 144>(quant_block.data(), 144);
+                    sum += dot_q4_k_q8_k(fixed_block, q8k_input[block]);
+                    continue;
+                } else if (tensor.type == 13) dequantize_q5_k(quant_block, decoded);
                 else dequantize_q6_k(quant_block, decoded);
                 const auto input_offset = block * 256;
                 for (std::size_t i = 0; i < 256; ++i) sum += decoded[i] * input[input_offset + i];

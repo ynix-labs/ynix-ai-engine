@@ -4,6 +4,12 @@
 
 Este registro acompanha comparações do runtime CPU com `llama.cpp`, usado apenas como referência local de desenvolvimento. A engine não depende do llama.cpp para executar modelos.
 
+## Matvec Q4_K na CPU
+
+O caminho CPU de `Q4_K` quantiza cada bloco de 256 ativações para `Q8_K` antes do produto escalar, seguindo o formato intermediário usado pelo [backend CPU do GGML](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-cpu/quants.c) e sua [quantização de referência Q8_K](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-quants.c). Os demais tipos mantêm o caminho atual. O teste sintético compara esse resultado com os pesos desquantizados e ativações quantizadas, além de manter testes separados para o caminho F32 do Vulkan.
+
+Essa mudança, isoladamente, não resolveu a divergência do terceiro token do Huihui Qwen3. Com cache de pesos Vulkan limitado a 1 MiB, após os IDs comuns `81096 0`, o Ynix ainda escolheu `26525` e a referência `232`; o RMSE de logprobs do vocabulário completo foi `4,1231182` e o erro absoluto máximo `30,3741972`. O limite força os pesos grandes para a CPU, mas não garante uma execução exclusivamente CPU. No primeiro token, as medições anteriores com backend Vulkan tiveram top ID igual (`81096`) e RMSE total próximo de `0,21128`. Portanto, a quantização de ativações não explica a divergência observada; comparar estados intermediários por camada segue como próxima investigação. O teste automatizado `ctest` passou após a mudança.
+
 ## 🔬 Procedimento
 
 - Modelos GGUF no diretório compartilhado `%USERPROFILE%\Documents\Models`.
