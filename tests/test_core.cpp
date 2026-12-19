@@ -740,7 +740,11 @@ void append_string(std::vector<std::byte>& out, const std::string& value) {
 
 std::vector<std::byte> make_header(const std::string& architecture,
                                    const std::vector<FixtureTensor>& tensors,
-                                   std::uint32_t version = 3) {
+                                   std::uint32_t version = 3,
+                                   const std::vector<std::string>* vocabulary = nullptr,
+                                   const std::vector<std::uint64_t>* token_types = nullptr,
+                                   std::uint32_t eos_token_id = 3,
+                                   std::uint32_t context_length = 8) {
     std::vector<std::byte> out;
     for (const char c : std::string("GGUF")) out.push_back(static_cast<std::byte>(c));
     append_u32(out, version);
@@ -752,19 +756,24 @@ std::vector<std::byte> make_header(const std::string& architecture,
     append_string(out, architecture + ".block_count"); append_u32(out, 4); append_u32(out, 1);
     append_string(out, architecture + ".attention.head_count"); append_u32(out, 4); append_u32(out, 2);
     append_string(out, architecture + ".attention.head_count_kv"); append_u32(out, 4); append_u32(out, 1);
-    append_string(out, architecture + ".context_length"); append_u32(out, 4); append_u32(out, 8);
+    append_string(out, architecture + ".context_length"); append_u32(out, 4); append_u32(out, context_length);
     append_string(out, architecture + ".rope.freq_base"); append_u32(out, 6);
     append_u32(out, std::bit_cast<std::uint32_t>(10000.0f));
     append_string(out, architecture + ".attention.layer_norm_rms_epsilon"); append_u32(out, 6);
     append_u32(out, std::bit_cast<std::uint32_t>(1e-5f));
     append_string(out, "general.alignment"); append_u32(out, 4); append_u32(out, 32);
-    append_string(out, "tokenizer.ggml.tokens"); append_u32(out, 9); append_u32(out, 8); append_u64(out, 4);
-    for (const auto& token : {std::string("a"), std::string("b"), std::string("c"), std::string("d")}) append_string(out, token);
+    const std::vector<std::string> default_vocabulary{"a", "b", "c", "d"};
+    const auto& tokens = vocabulary ? *vocabulary : default_vocabulary;
+    const std::vector<std::uint64_t> default_token_types(tokens.size(), 1);
+    const auto& types = token_types ? *token_types : default_token_types;
+    require(types.size() == tokens.size(), "fixture tokenizer type count differs from vocabulary");
+    append_string(out, "tokenizer.ggml.tokens"); append_u32(out, 9); append_u32(out, 8); append_u64(out, tokens.size());
+    for (const auto& token : tokens) append_string(out, token);
     append_string(out, "tokenizer.ggml.merges"); append_u32(out, 9); append_u32(out, 8); append_u64(out, 0);
-    append_string(out, "tokenizer.ggml.token_type"); append_u32(out, 9); append_u32(out, 4); append_u64(out, 4);
-    for (int i = 0; i < 4; ++i) append_u32(out, 1);
+    append_string(out, "tokenizer.ggml.token_type"); append_u32(out, 9); append_u32(out, 4); append_u64(out, types.size());
+    for (const auto type : types) append_u32(out, static_cast<std::uint32_t>(type));
     append_string(out, "tokenizer.ggml.bos_token_id"); append_u32(out, 4); append_u32(out, 0);
-    append_string(out, "tokenizer.ggml.eos_token_id"); append_u32(out, 4); append_u32(out, 3);
+    append_string(out, "tokenizer.ggml.eos_token_id"); append_u32(out, 4); append_u32(out, eos_token_id);
     append_string(out, "fixture.signed_scalar"); append_u32(out, 5); append_u32(out, std::bit_cast<std::uint32_t>(std::int32_t{-7}));
     append_string(out, "fixture.signed_array"); append_u32(out, 9); append_u32(out, 3); append_u64(out, 3);
     append_u16(out, std::bit_cast<std::uint16_t>(std::int16_t{-2}));
@@ -796,10 +805,10 @@ FixtureTensor make_f32_tensor(std::string name, std::vector<std::uint64_t> dimen
     return tensor;
 }
 
-std::vector<FixtureTensor> make_qwen_fixture_tensors(bool qwen3) {
+std::vector<FixtureTensor> make_qwen_fixture_tensors(bool qwen3, std::size_t vocabulary_size = 4) {
     std::vector<FixtureTensor> tensors;
-    tensors.push_back(make_f32_tensor("token_embd.weight", {4, 4}, true));
-    tensors.push_back(make_f32_tensor("output.weight", {4, 4}, true));
+    tensors.push_back(make_f32_tensor("token_embd.weight", {4, vocabulary_size}, true));
+    tensors.push_back(make_f32_tensor("output.weight", {4, vocabulary_size}, true));
     tensors.push_back(make_f32_tensor("output_norm.weight", {4}, false, true));
     tensors.push_back(make_f32_tensor("blk.0.attn_norm.weight", {4}, false, true));
     tensors.push_back(make_f32_tensor("blk.0.attn_q.weight", {4, 4}));
@@ -845,6 +854,61 @@ public:
         if (!file) throw std::runtime_error("failed to write temporary GGUF fixture");
     }
     ~TemporaryModel() { std::error_code ec; std::filesystem::remove(path_, ec); }
+    const std::filesystem::path& path() const { return path_; }
+private:
+    std::filesystem::path path_;
+};
+
+class TemporaryGenerationModel {
+public:
+    explicit TemporaryGenerationModel(bool stop_on_eos) {
+        constexpr std::uint32_t im_start_id = 256;
+        constexpr std::uint32_t eos_id = 257;
+        std::vector<std::string> vocabulary;
+        vocabulary.reserve(258);
+        std::uint32_t extra = 0;
+        for (std::uint32_t byte = 0; byte < 256; ++byte) {
+            const bool visible = (byte >= 33 && byte <= 126) || (byte >= 161 && byte <= 172) ||
+                                 (byte >= 174 && byte <= 255);
+            vocabulary.push_back(test_utf8_codepoint(visible ? byte : 256 + extra++));
+        }
+        vocabulary.emplace_back("<|im_start|>");
+        vocabulary.emplace_back("<|im_end|>");
+        std::vector<std::uint64_t> token_types(vocabulary.size(), 1);
+        token_types[im_start_id] = 3;
+        token_types[eos_id] = 3;
+
+        auto tensors = make_qwen_fixture_tensors(false, vocabulary.size());
+        const auto set_f32 = [](FixtureTensor& tensor, std::size_t index, float value) {
+            const auto offset = index * sizeof(float);
+            std::memcpy(tensor.data.data() + offset, &value, sizeof(value));
+        };
+        // The final newline in the formatted prompt and generated "a" share a simple hidden state.
+        set_f32(tensors[0], 10 * 4, 1.0f);
+        set_f32(tensors[0], static_cast<std::size_t>('a') * 4, 1.0f);
+        set_f32(tensors[1], static_cast<std::size_t>(stop_on_eos ? eos_id : 'a') * 4, 2.0f);
+
+        std::vector<std::byte> blob;
+        for (auto& tensor : tensors) {
+            const auto padding = (32 - blob.size() % 32) % 32;
+            blob.insert(blob.end(), padding, std::byte{0});
+            tensor.offset = blob.size();
+            blob.insert(blob.end(), tensor.data.begin(), tensor.data.end());
+        }
+        auto header = make_header("qwen2", tensors, 3, &vocabulary, &token_types, eos_id, 64);
+        const auto data_start = (header.size() + 31) & ~std::size_t{31};
+        header = make_header("qwen2", tensors, 3, &vocabulary, &token_types, eos_id, 64);
+        require(header.size() <= data_start, "generation fixture header unexpectedly changed size");
+        path_ = std::filesystem::temp_directory_path() /
+            (stop_on_eos ? "qwen_stop_ynix_cpu_fixture.gguf" : "qwen_length_ynix_cpu_fixture.gguf");
+        std::ofstream file(path_, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
+        const std::vector<std::byte> padding(data_start - header.size(), std::byte{0});
+        file.write(reinterpret_cast<const char*>(padding.data()), static_cast<std::streamsize>(padding.size()));
+        file.write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
+        if (!file) throw std::runtime_error("failed to write generation GGUF fixture");
+    }
+    ~TemporaryGenerationModel() { std::error_code ec; std::filesystem::remove(path_, ec); }
     const std::filesystem::path& path() const { return path_; }
 private:
     std::filesystem::path path_;
@@ -898,6 +962,36 @@ void test_tiny_qwen_forward(bool qwen3) {
             "raw prompt with token-ID suffix differs from incremental forward");
 }
 
+void test_generation_stops_on_eos_and_respects_token_limit() {
+    {
+        TemporaryGenerationModel fixture(true);
+        ynix_ai_engine::QwenRuntime runtime(fixture.path(), 64);
+        ynix_ai_engine::GenerationOptions options;
+        options.max_tokens = 4;
+        std::string streamed;
+        const auto result = runtime.generate({{"user", "a"}}, options,
+            [&](std::string_view chunk) { streamed.append(chunk); });
+        require(result.finish_reason == "stop", "generation did not report EOS termination");
+        require(result.token_ids.empty() && result.text.empty() && streamed.empty(),
+                "EOS token leaked into generated text or stream");
+        require(result.prompt_tokens > 0, "generation did not report prompt token count");
+    }
+    {
+        TemporaryGenerationModel fixture(false);
+        ynix_ai_engine::QwenRuntime runtime(fixture.path(), 64);
+        ynix_ai_engine::GenerationOptions options;
+        options.max_tokens = 3;
+        std::string streamed;
+        const auto result = runtime.generate({{"user", "a"}}, options,
+            [&](std::string_view chunk) { streamed.append(chunk); });
+        require(result.finish_reason == "length", "generation did not report max-token termination");
+        require(result.token_ids == std::vector<std::uint32_t>{'a', 'a', 'a'},
+                "generation did not stop at the configured token limit");
+        require(result.text == "aaa" && streamed == "aaa",
+                "generation text or token callback differs from generated IDs");
+    }
+}
+
 void test_json_unicode_round_trip() {
     const auto value = ynix_ai_engine::parse_json(R"({"prompt":"Ol\u00e1 \uD83D\uDE0A","max_tokens":2})");
     const auto* prompt = value.find("prompt");
@@ -936,6 +1030,7 @@ int main() {
         test_chat_template_default_system_message();
         test_tiny_qwen_forward(false);
         test_tiny_qwen_forward(true);
+        test_generation_stops_on_eos_and_respects_token_limit();
         test_gguf_rejects_wrapped_tensor_offset();
         test_gguf_v2_mapping();
         test_json_unicode_round_trip();
