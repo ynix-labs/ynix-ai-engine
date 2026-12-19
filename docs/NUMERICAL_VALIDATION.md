@@ -135,6 +135,8 @@ Os 151.936 tokens foram comparados em cada linha; os IDs do prompt coincidiram a
 
 `scripts/compare_reference_generation.ps1` compara a geração greedy do comando `generate` com `/completion`, após confirmar que os IDs do prompt coincidem. O comparador agora solicita `return_tokens=true` e usa `response.tokens`; `completion_probabilities` pode agrupar fragmentos UTF-8 e não é uma fonte confiável para reconstruir IDs. No Qwen2.5 Coder, os 11 IDs e o texto coincidiram até EOS `151645`. No Huihui Qwen3, os nove IDs também coincidiram até EOS `151645`, tanto com Vulkan automático quanto com Vulkan desativado. A sequência do emoji é `26525 232` nos dois runtimes e decodifica como `😊`.
 
+Os dois scripts de comparação encerram no primeiro erro HTTP da referência. A URL deve apontar para um servidor ativo; uma falha de conexão não pode ser interpretada como divergência do tokenizer nem produzir resultados numéricos.
+
 As comparações anteriores de distribuição completa após `81096 0` usaram a primeira linha de `completion_probabilities` como se estivesse alinhada ao primeiro token gerado. Nesse caso, o `llama-server` gerou `26525 232`, mas a linha de probabilidades reportada correspondia ao token final após agrupar os bytes do emoji. O top ID `232`, o RMSE `4,0174` e o erro máximo `30,37` dessas execuções não mediam a mesma posição do Ynix e foram invalidados. O comparador agora verifica esse alinhamento e interrompe com uma mensagem explícita; ainda é necessário obter logits de referência por token sem agregação de bytes.
 
 ### Rechecagem por posição e backend — 19/12/2026

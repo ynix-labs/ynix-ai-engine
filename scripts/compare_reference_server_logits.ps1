@@ -9,7 +9,7 @@
     [switch] $CpuOnly
 )
 
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 foreach ($path in @($Model, $EngineExe)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Arquivo não encontrado: $path" }
 }
