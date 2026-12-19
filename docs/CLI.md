@@ -1,0 +1,63 @@
+# 💻 Interface de linha de comando
+
+[← Índice da documentação](README.md) · [Requisitos e compilação](REQUIREMENTS.md) · [README do projeto](../README.md)
+
+Os exemplos abaixo usam `%USERPROFILE%\Documents\Models` como local compartilhado dos GGUF. Ajuste o nome do arquivo ou defina `$model` com outro caminho existente.
+
+```powershell
+$model = Join-Path $env:USERPROFILE 'Documents\Models\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf'
+$engine = '.\build\Ynix AI Engine.exe'
+```
+
+## Inspeção e tokenizer
+
+```powershell
+& $engine inspect $model --validate
+& $engine inspect $model --metadata
+& $engine inspect $model --tensors
+& $engine tokenize $model 'Olá, mundo!'
+```
+
+`inspect --validate` verifica a estrutura do GGUF e os limites dos tensores. `--metadata` mostra os metadados e `--tensors` lista tensores e tipos. `tokenize` exibe os IDs produzidos e o texto decodificado.
+
+## Geração e benchmark
+
+```powershell
+& $engine generate $model 'Olá, quem é você?' 32 --ids --perf
+& $engine benchmark $model 'Olá' 32 3
+```
+
+`generate` recebe o modelo, o prompt e o limite de tokens de saída. As opções `--ids` e `--perf` exibem, respectivamente, os IDs gerados e as medições de prefill/decode, além do uso de Vulkan e dos fallbacks para CPU.
+
+`benchmark` recebe o modelo, o prompt, o limite de tokens e a quantidade de repetições. Mantém um runtime carregado, usa amostragem greedy e interrompe com erro se os IDs variarem entre repetições. O limite de repetições é 100.
+
+Para limitar o cache de pesos Vulkan e exercitar mais o caminho CPU:
+
+```powershell
+& $engine generate $model 'Olá' 8 --gpu-memory-limit-mib 1 --perf
+```
+
+O limite se aplica ao cache de pesos Vulkan, não aos buffers temporários. Consulte [Desempenho](PERFORMANCE_STATUS.md) antes de interpretar essas medições.
+
+## Avaliação e logits
+
+```powershell
+& $engine score $model 'Olá' 10
+& $engine score-raw $model '<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n' 10 '506'
+& $engine dump-logits-raw $model '-' '506' "$env:TEMP\logits.f32" --context 64
+```
+
+`score` aplica o template de conversa do modelo. `score-raw` usa o prompt literal e pode anexar IDs de token sem retokenizá-los. `dump-logits-raw` grava o vetor completo em F32 little-endian; use `-` no lugar do prompt para avaliar somente os IDs informados. A [validação numérica](NUMERICAL_VALIDATION.md) documenta os comparadores disponíveis.
+
+## Diagnóstico de GPU
+
+```powershell
+& $engine vulkan-info
+& $engine diagnostics
+```
+
+`vulkan-info` mostra o dispositivo Vulkan selecionado e a memória local reportada. `diagnostics` mostra a quantidade de workers da CPU e se o backend Vulkan foi inicializado.
+
+## Navegação
+
+[API HTTP](API.md) · [Compatibilidade de modelos](MODEL_COMPATIBILITY.md) · [Validação numérica](NUMERICAL_VALIDATION.md) · [Roadmap](../ROADMAP.md)

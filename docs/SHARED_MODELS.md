@@ -1,13 +1,19 @@
-# Shared model directory
+# 📦 Diretório compartilhado de modelos
 
-All local projects should use one model directory instead of keeping large duplicate GGUF files in each repository.
+[← Índice da documentação](README.md) · [Compatibilidade de modelos](MODEL_COMPATIBILITY.md) · [CLI](CLI.md)
 
-On this machine the shared location is:
+Todos os projetos locais devem usar um único diretório de modelos, evitando manter cópias grandes dos mesmos arquivos GGUF em cada repositório.
+
+Neste computador, o diretório compartilhado é:
 
 ```text
 %USERPROFILE%\Documents\Models
 ```
 
-The Ynix AI Engine CLI and server accept an explicit GGUF path with `--model` (server) or as the model argument (CLI). Ynix Code defaults to `Documents\Models`; set `YNIXCODE_MODELS` to override it. Its local server executable can be set with `YNIX_ENGINE_SERVER`. The local assistant uses `MODELS_DIR` or `YNIX_MODELS_DIR` and defaults to `Documents\Models`.
+A CLI e o servidor do Ynix AI Engine aceitam o caminho explícito de um arquivo GGUF: use `--model` no servidor ou informe o caminho como argumento da CLI. O Ynix Code usa `Documents\Models` por padrão; defina `YNIXCODE_MODELS` para escolher outro local. O executável do servidor local do Ynix Code pode ser configurado com `YNIX_ENGINE_SERVER`. O assistente local usa `MODELS_DIR` ou `YNIX_MODELS_DIR` e também adota `Documents\Models` por padrão.
 
-Keep model files outside Git. Repository documentation and launch settings should refer to this directory rather than copying weights into project folders.
+Mantenha os arquivos de modelos fora do Git. A documentação e as configurações de inicialização dos repositórios devem apontar para esse diretório, sem copiar os pesos para dentro das pastas dos projetos.
+
+## 🔗 Navegação
+
+[API HTTP](API.md) · [Compatibilidade de modelos](MODEL_COMPATIBILITY.md) · [Requisitos e compilação](REQUIREMENTS.md) · [Índice](README.md)

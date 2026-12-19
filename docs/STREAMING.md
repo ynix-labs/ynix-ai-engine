@@ -1,8 +1,10 @@
-# API streaming
+# 🌊 Respostas em fluxo na API
 
-`POST /v1/chat/completions` and `POST /v1/completions` accept `"stream": true` and return Server-Sent Events. Each generated token is sent as an OpenAI-compatible chunk; the response ends with a final `finish_reason` chunk and `data: [DONE]`.
+[← Índice da documentação](README.md) · [API HTTP](API.md) · [Desempenho](PERFORMANCE_STATUS.md)
 
-Example:
+Os endpoints `POST /v1/chat/completions` e `POST /v1/completions` aceitam `"stream": true` e retornam eventos Server-Sent Events (SSE). Cada token gerado é enviado em um bloco compatível com a API OpenAI. Ao terminar, o servidor envia um bloco final com `finish_reason` e o marcador `data: [DONE]`.
+
+Exemplo:
 
 ```powershell
 $body = @{
@@ -16,4 +18,8 @@ curl.exe -N http://127.0.0.1:8080/v1/chat/completions `
   -H 'Content-Type: application/json' -d $body
 ```
 
-Streaming makes generated text visible before the full response finishes. It does not change token throughput. This server currently handles one request at a time, so a long generation delays other requests until it completes.
+O fluxo permite que o texto apareça antes de a resposta completa terminar, mas não aumenta a velocidade de geração dos tokens. No momento, o servidor processa uma solicitação por vez; uma geração longa faz as demais aguardarem até sua conclusão.
+
+## 🔗 Navegação
+
+[API HTTP](API.md) · [Desempenho](PERFORMANCE_STATUS.md) · [Roadmap](../ROADMAP.md) · [Índice](README.md)

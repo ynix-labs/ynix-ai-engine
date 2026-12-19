@@ -1,39 +1,45 @@
-# Runtime performance status
+# 📈 Desempenho do runtime
 
-Manual streaming check on 2026-12-19, using `Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf` from `%USERPROFILE%\Documents\Models`, served by the Ynix AI Engine on an AMD Radeon RX 580 2048SP (driver 31.0.21927.6001).
+[← Índice da documentação](README.md) · [Validação numérica](NUMERICAL_VALIDATION.md) · [Compatibilidade de modelos](MODEL_COMPATIBILITY.md)
 
-Request: `/v1/chat/completions`, greedy sampling, 8 output tokens, streaming enabled.
+Verificação manual do fluxo em 19/12/2026 com `Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf`, localizado em `%USERPROFILE%\Documents\Models`. O Ynix AI Engine Server estava sendo executado em uma Radeon RX 580 2048SP com o driver 31.0.21927.6001.
 
-| Measurement | Result |
+Solicitação em `POST /v1/chat/completions`, amostragem greedy, oito tokens de saída e fluxo SSE habilitado:
+
+| Medição | Resultado |
 |---|---:|
-| Time to HTTP/SSE headers | 0.02 s |
-| Baseline time to first generated token | 58.55 s |
-| Time to first token after replacing queue-wide idle with a submission fence | 49.20 s |
-| Time from first token to completion after the change | 13.08 s |
-| Approximate decode rate after the change | 0.61 tokens/s |
+| Tempo até os cabeçalhos HTTP/SSE | 0,02 s |
+| Tempo inicial até o primeiro token | 58,55 s |
+| Tempo até o primeiro token após trocar a espera global da fila por uma cerca de submissão | 49,20 s |
+| Tempo do primeiro token até o fim, após a alteração | 13,08 s |
+| Taxa aproximada de decodificação após a alteração | 0,61 token/s |
 
-The stream delivered chunks as tokens were generated and ended with `finish_reason: length` and `[DONE]`. Replacing `vkQueueWaitIdle` with a fence improved this sample's time to first token by about 16%; decode throughput remained effectively unchanged.
+O fluxo enviou blocos conforme os tokens eram gerados e terminou com `finish_reason: length` e `[DONE]`. A troca da espera global da fila por uma cerca de submissão reduziu o tempo até o primeiro token em cerca de 16%; a taxa de decodificação mudou pouco.
 
-## Sustained Vulkan benchmark and reference
+## Benchmark sustentado em Vulkan e comparação
 
-`Ynix AI Engine.exe benchmark` keeps one runtime/model instance loaded, repeats deterministic greedy generation, reports prefill/decode tokens per second and counts Vulkan batch calls, individual matvec calls, and CPU fallbacks. On the RX 580, three runs of an 8-token `Oi` response produced these steady-state means (first run excluded):
+O comando `Ynix AI Engine.exe benchmark` mantém uma instância do runtime e do modelo carregada, repete a geração greedy determinística, informa tokens por segundo no prefill e no decode e conta chamadas em lote Vulkan, chamadas individuais de GEMV e operações que recorreram à CPU. Na RX 580, três execuções de uma resposta de oito tokens ao prompt `Oi` produziram estas médias sustentadas, sem contar a primeira execução:
 
-| Model | Prompt tokens | Ynix prefill | Ynix decode | Vulkan batch calls | Vulkan matvec calls | CPU fallbacks |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Huihui Qwen3 4B | 9 | 5.04 tokens/s | 5.71 tokens/s | 1,152 | 1,168 | 0 |
-| Qwen2.5 Coder 3B | 30 | 6.20 tokens/s | 6.99 tokens/s | 2,664 | 2,701 | 0 |
+| Modelo | Tokens do prompt | Prefill Ynix | Decode Ynix | Chamadas em lote Vulkan | Chamadas GEMV Vulkan | Fallbacks para CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B | 9 | 5,04 tokens/s | 5,71 tokens/s | 1.152 | 1.168 | 0 |
+| Qwen2.5 Coder 3B | 30 | 6,20 tokens/s | 6,99 tokens/s | 2.664 | 2.701 | 0 |
 
-The same GGUF files on the same RX 580 were run with the local `llama.cpp` CLI (`-n 8 --temp 0 -st -dev Vulkan0 -ngl all --no-warmup --perf`). It reported generation rates of 20.8 tokens/s for Qwen3 and 24.4 tokens/s for Qwen2.5. The Ynix decode path is therefore about 3.6x and 3.5x slower, respectively. These are short GPU smoke benchmarks, not a full performance suite; prompt formatting differs between CLIs, so prefill rates are not directly compared. The Ynix repeated runs returned identical greedy IDs and reported zero CPU matvec fallbacks, confirming that these measurements used the Vulkan backend. `benchmark` excludes model construction from its per-run times and excludes the first run from the steady mean.
+Os mesmos arquivos GGUF foram executados na mesma RX 580 pela CLI local do `llama.cpp` (`-n 8 --temp 0 -st -dev Vulkan0 -ngl all --no-warmup --perf`). A referência informou 20,8 tokens/s para Qwen3 e 24,4 tokens/s para Qwen2.5. Portanto, o decode do Ynix está cerca de 3,6 e 3,5 vezes mais lento, respectivamente. São benchmarks curtos de verificação na GPU, não uma suíte completa; a formatação dos prompts varia entre as CLIs, então as taxas de prefill não são diretamente comparáveis. As repetições do Ynix mantiveram os mesmos IDs greedy e registraram zero fallback de GEMV para CPU, confirmando o uso do backend Vulkan. O comando `benchmark` exclui a construção do modelo dos tempos por execução e desconsidera a primeira execução ao calcular a média sustentada.
 
-The measured gap remains a major optimization target. The current runtime still crosses the CPU/GPU boundary after each dependent projection and uses GEMV for prompt prefill; fused transformer-layer kernels and batched prefill are not implemented. Peak RAM/VRAM, longer contexts, and controlled multi-run comparison remain open.
+A diferença de desempenho ainda é um alvo importante de otimização. O runtime continua cruzando a fronteira entre CPU e GPU após cada projeção dependente e usa GEMV no prefill do prompt; ainda não há kernels fundidos para camadas completas do Transformer nem prefill em lote. O pico de RAM/VRAM, contextos maiores e comparações controladas com mais execuções também precisam ser medidos.
 
-## Parallel Vulkan GEMV smoke check
+## Verificação do GEMV Vulkan paralelo
 
-On 2026-12-19, the Q4_K/Q6_K shader was changed from one serial invocation per output row to a 256-lane workgroup reduction per row. The CPU and Vulkan fixture test passed on the RX 580 after rebuilding the embedded SPIR-V. I then generated eight greedy tokens for `Oi` with each GGUF using the CLI:
+Em 19/12/2026, o shader Q4_K/Q6_K foi alterado de uma invocação serial por linha de saída para uma redução cooperativa com 256 lanes por grupo de trabalho. Após regenerar o SPIR-V embutido, o teste de fixture CPU/Vulkan passou na RX 580. Em seguida, cada GGUF gerou oito tokens greedy para `Oi` pela CLI:
 
-| Model | First run | Repeat run | First four IDs |
-| --- | ---: | ---: | --- |
-| Huihui Qwen3 4B | 15.55 s | 7.20 s | `81096 0 26525 232` |
-| Qwen2.5 Coder 3B | 15.92 s | 9.43 s | `42719 1953 0 45674` |
+| Modelo | Primeira execução | Repetição | Quatro primeiros IDs |
+|---|---:|---:|---|
+| Huihui Qwen3 4B | 15,55 s | 7,20 s | `81096 0 26525 232` |
+| Qwen2.5 Coder 3B | 15,92 s | 9,43 s | `42719 1953 0 45674` |
 
-These wall times include CLI startup, GGUF mapping, prompt prefill, and token generation. The faster repeat also benefits from driver-side pipeline caching. They are smoke checks, not controlled throughput benchmarks, and cannot be directly compared with the earlier HTTP measurement. Both models were rerun after the UTF-8 fix; their output no longer ends with a replacement glyph when the token limit splits a character, because the incomplete final byte sequence is dropped. Neither model is yet competitive with mature runtimes: decode throughput, controlled prefill/decode benchmarks, memory peaks, and longer outputs remain to be measured and optimized.
+Esses tempos incluem a inicialização da CLI, o mapeamento do GGUF, o pré-processamento do prompt e a geração. A repetição também se beneficia do cache de pipeline do driver. São verificações pontuais, não benchmarks controlados, e não podem ser comparadas diretamente com a medição HTTP anterior. Depois do ajuste UTF-8, os dois modelos foram executados novamente; quando o limite de tokens corta um caractere, os bytes finais incompletos são descartados e a resposta não termina com `�`. O desempenho dos dois modelos ainda fica abaixo de runtimes maduros: faltam medições controladas de pré-processamento/decodificação, pico de memória e sequências maiores, além de novas otimizações.
+
+## 🔗 Navegação
+
+[CLI e benchmark](CLI.md) · [API HTTP](API.md) · [Respostas em fluxo](STREAMING.md) · [Roadmap](../ROADMAP.md) · [Índice](README.md)

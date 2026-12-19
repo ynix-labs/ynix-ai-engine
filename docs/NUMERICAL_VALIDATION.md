@@ -1,11 +1,13 @@
-# Validação numérica de referência
+# 🧪 Validação numérica de referência
+
+[← Índice da documentação](README.md) · [Compatibilidade de modelos](MODEL_COMPATIBILITY.md) · [Desempenho](PERFORMANCE_STATUS.md)
 
 Este registro acompanha comparações do runtime CPU com `llama.cpp`, usado apenas como referência local de desenvolvimento. A engine não depende do llama.cpp para executar modelos.
 
-## Procedimento
+## 🔬 Procedimento
 
-- Modelos GGUF locais em `V:\Dev\local-ai-assistant\models\language`.
-- Referência: `llama-server` local, CPU (`-ngl 0`), greedy (`temperature=0`), sem penalidade de repetição.
+- Modelos GGUF no diretório compartilhado `%USERPROFILE%\Documents\Models`.
+- Referência: `llama-server` local, em CPU (`-ngl 0`), com seleção greedy (`temperature=0`) e sem penalidade de repetição.
 - Para isolar o template, os prompts de geração foram enviados pelo endpoint `/completion` como ChatML literal e as sequências foram comparadas por ID.
 - Os metadados `rms_norm_eps` e `rope_freq_base` são lidos diretamente dos GGUFs.
 
@@ -29,7 +31,7 @@ Para comparar uma distribuição completa, use o comparador opcional (ele chama 
   -Qwen25Model "caminho\Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M.gguf"
 ```
 
-## Resultados
+## 📊 Resultados
 
 | Modelo | Prompt | IDs Ynix | IDs llama.cpp | Resultado |
 | --- | --- | --- | --- | --- |
@@ -57,11 +59,11 @@ Os IDs do prompt `Oi` foram comparados antes do score; os vetores de entrada cor
 | Qwen2.5-Coder | 81096 | `-2.354574` | `-2.276786` |
 | Qwen2.5-Coder | 9707 | `-3.759442` | `-4.105197` |
 
-### Sensibilidade a posicao do contexto
+### Sensibilidade à posição no contexto
 
-Repeti a comparacao de logits com prefixos de tamanhos diferentes, sempre copiando os IDs exatos do arquivo de referencia para o runtime Ynix. O token-alvo e o top ID foram `506` em todas as linhas. A referencia salva logprobs em uint16 com cauda limitada a `-16`; por isso o RMSE e uma metrica de comparacao aproximada, nao uma medida de erro dos logits FP32 brutos.
+Repeti a comparação de logits com prefixos de tamanhos diferentes, sempre copiando os IDs exatos do arquivo de referência para o runtime Ynix. O token-alvo e o top ID foram `506` em todas as linhas. A referência salva logprobs em uint16 com cauda limitada a `-16`; por isso o RMSE é uma métrica aproximada, não uma medida de erro dos logits FP32 brutos.
 
-| Contexto | Modelo | IDs no prefixo | Erro absoluto da logprob lider | RMSE acima de `-16` | Entradas |
+| Contexto | Modelo | IDs no prefixo | Erro absoluto da logprob líder | RMSE acima de `-16` | Entradas |
 | ---: | --- | ---: | ---: | ---: | ---: |
 | 16 | Huihui Qwen3 4B | 9 | `0.388384` | `1.337840` | 15,211 |
 | 16 | Qwen2.5 Coder 3B | 9 | `0.041013` | `0.872334` | 24,362 |
@@ -70,7 +72,7 @@ Repeti a comparacao de logits com prefixos de tamanhos diferentes, sempre copian
 | 64 | Huihui Qwen3 4B | 33 | `0.012319` | `1.164616` | 5,517 |
 | 64 | Qwen2.5 Coder 3B | 33 | `0.003345` | `0.857477` | 5,490 |
 
-A diferenca das logprobs lideres diminui nestas amostras com prefixos maiores, enquanto o RMSE continua alto e nao monotono. Isso ainda nao localiza a fonte no forward e nao aprova o criterio numerico; sao necessarios logits de referencia FP32 sem compressao e comparacoes de estados por camada.
+A diferença das logprobs líderes diminui nestas amostras com prefixos maiores, enquanto o RMSE continua alto e não monotônico. Isso ainda não localiza a fonte na passagem direta nem aprova o critério numérico; são necessários logits de referência FP32 sem compressão e comparações de estados por camada.
 
 ## Vulkan
 
@@ -113,3 +115,7 @@ A igualdade dos IDs gerados em um prompt curto não aprova o forward completo ne
 2. Registrar logits por etapa de geração e por camada para estabelecer tolerâncias numéricas reproduzíveis.
 3. Repetir as comparações dos dois modelos-alvo em prompts curtos e longos, incluindo terminadores e limite de contexto.
 4. Só depois de fechar o core Qwen, iniciar a arquitetura `llama` da etapa pós-v1.0.
+
+## 🔗 Navegação
+
+[CLI e comparadores](CLI.md) · [Compatibilidade de modelos](MODEL_COMPATIBILITY.md) · [Desempenho](PERFORMANCE_STATUS.md) · [Roadmap](../ROADMAP.md) · [Índice](README.md)
