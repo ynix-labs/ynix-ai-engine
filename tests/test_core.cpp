@@ -350,7 +350,7 @@ void test_vulkan_quantized_matvec() {
                     ", reference=" + std::to_string((*half_expected)[i]));
         }
 
-        constexpr std::size_t token_count = 5; // Covers a full four-token tile and a one-token tail.
+        constexpr std::size_t token_count = 9; // Covers two full tiles and a one-token tail.
         std::vector<float> token_inputs(token_count * width);
         for (std::size_t token = 0; token < token_count; ++token)
             for (std::size_t i = 0; i < width; ++i)
