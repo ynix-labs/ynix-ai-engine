@@ -40,6 +40,8 @@ A v1.0 será considerada **100% pronta** quando todos os critérios de aceite ab
 
 **Pressão concorrente validada (19/12/2026):** com três servidores Ynix mantendo modelos carregados, os dois benchmarks-alvo foram executados simultaneamente sem teto manual. O orçamento device-local caiu temporariamente para 1.509,8 MiB; ambos concluíram, usaram Vulkan e CPU, mantiveram os IDs até EOS e liberaram recursos ao encerrar. A pressão de contexto longo e uma suíte repetível para esse cenário ainda faltam.
 
+**Prefill — otimização inicial (19/12/2026):** o runtime agora pula a normalização final e a projeção do vocabulário nos tokens de entrada anteriores ao último. Todas as camadas e atualizações do KV cache continuam ocorrendo; a mudança foi coberta por teste de logits e as sequências greedy dos dois modelos-alvo permaneceram idênticas em prompts reproduzíveis de 551 tokens. Uma execução por modelo mediu 142,21 s no Qwen3 (antes 150,24 s) e 94,67 s no Qwen2.5 (antes 106,79 s); amostras únicas não comprovam ganho estável. O prefill em lote e benchmarks repetidos permanecem pendentes.
+
 ## 🧭 Roadmap pós-v1.0: expansão e multimodal
 
 Os itens abaixo não bloqueiam a v1.0 e começam após fechar a validação numérica e o backend Vulkan nos dois modelos Qwen-alvo:

@@ -487,7 +487,8 @@ std::vector<float> QwenRuntime::forward_qwen35_attention(std::size_t layer, std:
     return matvec(prefix + "attn_output.weight", attended);
 }
 
-std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_t position) {
+std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_t position,
+                                               bool calculate_logits) {
     if (position >= config_.context_length) throw std::out_of_range("posicao excede contexto configurado");
     auto hidden = cpu_embedding(tensor("token_embd.weight"),
                                 model_.tensor_data(tensor("token_embd.weight")), token_id);
@@ -563,6 +564,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
         for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = ffn_residual[i] + down[i];
     }
 
+    if (!calculate_logits) return {};
     const auto output_norm = vector("output_norm.weight");
     if (config_.architecture == "qwen35") qwen35_rms_norm(hidden, output_norm, config_.rms_norm_epsilon, false);
     else cpu_rms_norm(hidden, output_norm, config_.rms_norm_epsilon);
@@ -578,7 +580,7 @@ std::vector<float> QwenRuntime::evaluate_prompt(const std::vector<ChatMessage>& 
         throw std::out_of_range("prompt excede contexto configurado");
     std::vector<float> logits;
     for (std::size_t position = 0; position < prompt_ids.size(); ++position)
-        logits = forward_token(prompt_ids[position], position);
+        logits = forward_token(prompt_ids[position], position, position + 1 == prompt_ids.size());
     return logits;
 }
 
@@ -592,7 +594,7 @@ std::vector<float> QwenRuntime::evaluate_raw_prompt(std::string_view prompt,
         throw std::out_of_range("prompt excede contexto configurado");
     std::vector<float> logits;
     for (std::size_t position = 0; position < prompt_ids.size(); ++position)
-        logits = forward_token(prompt_ids[position], position);
+        logits = forward_token(prompt_ids[position], position, position + 1 == prompt_ids.size());
     return logits;
 }
 
@@ -615,7 +617,7 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     std::vector<float> logits;
     const auto prefill_start = std::chrono::steady_clock::now();
     for (std::size_t position = 0; position < prompt_ids.size(); ++position)
-        logits = forward_token(prompt_ids[position], position);
+        logits = forward_token(prompt_ids[position], position, position + 1 == prompt_ids.size());
     const auto decode_start = std::chrono::steady_clock::now();
 
     GenerationResult result;

@@ -953,6 +953,12 @@ void test_tiny_qwen_forward(bool qwen3) {
     const auto next_logits = runtime.forward_token(1, 1);
     const auto next_best = static_cast<std::size_t>(std::distance(next_logits.begin(), std::max_element(next_logits.begin(), next_logits.end())));
     require(next_best == 1, "tiny Qwen incremental KV forward chose wrong logit");
+    runtime.reset();
+    require(runtime.forward_token(0, 0, false).empty(),
+            "forward pass without requested logits unexpectedly projected the vocabulary");
+    const auto skipped_intermediate_logits = runtime.forward_token(1, 1);
+    require(skipped_intermediate_logits == next_logits,
+            "skipping intermediate prompt logits changed the next-token logits");
     const std::array<std::uint32_t, 1> suffix{1};
     const auto sequence_logits = runtime.evaluate_raw_prompt("a", suffix);
     runtime.reset();

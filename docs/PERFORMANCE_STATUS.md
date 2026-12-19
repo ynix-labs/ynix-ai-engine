@@ -94,6 +94,19 @@ Para ultrapassar a reserva inicial de 64 posições do KV cache, gerei um prompt
 
 Os dois prompts passaram várias vezes da reserva inicial do KV cache e chegaram à geração sem erro. Esse resultado valida somente a expansão até cerca de 551 tokens, não o limite de contexto de 4.096 nem os contextos nativos declarados nos GGUF. O prefill sequencial continua lento; a próxima otimização de alto impacto é processar tokens de entrada em lote.
 
+### Omitir logits intermediários no prefill — 19/12/2026
+
+Durante o prefill, o runtime precisa dos logits somente para o último token do prompt. Os passos anteriores ainda executam todas as camadas e atualizam o KV cache, mas agora pulam a normalização final e a projeção do vocabulário, cujo resultado seria descartado. A geração e o decode continuam calculando logits normalmente. Um teste sintético confirma que pular a projeção intermediária não altera os logits do token seguinte.
+
+Repeti uma vez a geração dos mesmos prompts de 551 tokens na RX 580, com oito tokens de saída e zero fallback CPU. As sequências de IDs coincidiram com a linha de base anterior:
+
+| Modelo | IDs gerados | Prefill antes | Prefill após | Diferença de tempo |
+|---|---|---:|---:|---:|
+| Huihui Qwen3 4B | `28867 3070 16 24 63527 334 54762 5553` | 150,24 s (3,72 tokens/s) | 142,21 s (3,93 tokens/s) | −5,3% |
+| Qwen2.5 Coder 3B | `32 96205 91687 18862 36935 10272 25846 384` | 106,79 s (5,43 tokens/s) | 94,67 s (6,13 tokens/s) | −11,3% |
+
+Cada valor é de uma única execução e não confirma, isoladamente, um ganho estável. O resultado mede a economia de uma projeção do vocabulário por token de entrada. O prefill ainda percorre as camadas token a token e relê os pesos; processamento em lote continua sendo o próximo alvo.
+
 ### Pico de memória no benchmark — 19/12/2026
 
 O comando `benchmark` agora informa o pico de working set do processo, o pico de memória privada comprometida e o pico de alocações device-local feitas pelo próprio backend Vulkan. Os valores vêm das contagens de memória do Windows e dos tamanhos reais de `VkDeviceMemory` alocados pelo backend, respectivamente.

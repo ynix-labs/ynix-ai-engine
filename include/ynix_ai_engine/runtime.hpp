@@ -75,7 +75,8 @@ public:
     const QwenConfig& config() const noexcept { return config_; }
     const GgufTokenizer& tokenizer() const noexcept { return tokenizer_; }
     const GgufInfo& model_info() const noexcept { return model_.info(); }
-    std::vector<float> forward_token(std::uint32_t token_id, std::size_t position);
+    std::vector<float> forward_token(std::uint32_t token_id, std::size_t position,
+                                     bool calculate_logits = true);
     std::vector<float> evaluate_prompt(const std::vector<ChatMessage>& messages);
     std::vector<float> evaluate_raw_prompt(std::string_view prompt,
                                           std::span<const std::uint32_t> suffix_token_ids = {});
