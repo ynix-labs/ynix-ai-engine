@@ -56,7 +56,7 @@ try {
         repeat_penalty = 1
         presence_penalty = 0
         frequency_penalty = 0
-        n_probs = 200000
+        n_probs = $vocabulary
         cache_prompt = $false
         stop = @('YnixComparisonStopSequence')
     } | ConvertTo-Json -Compress

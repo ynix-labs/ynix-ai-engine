@@ -10,6 +10,10 @@ O caminho CPU de `Q4_K` quantiza cada bloco de 256 ativações para `Q8_K` antes
 
 Essa mudança, isoladamente, não resolveu a divergência do terceiro token do Huihui Qwen3. Com cache de pesos Vulkan limitado a 1 MiB, após os IDs comuns `81096 0`, o Ynix ainda escolheu `26525` e a referência `232`; o RMSE de logprobs do vocabulário completo foi `4,1231182` e o erro absoluto máximo `30,3741972`. O limite força os pesos grandes para a CPU, mas não garante uma execução exclusivamente CPU. No primeiro token, as medições anteriores com backend Vulkan tiveram top ID igual (`81096`) e RMSE total próximo de `0,21128`. Portanto, a quantização de ativações não explica a divergência observada; comparar estados intermediários por camada segue como próxima investigação. O teste automatizado `ctest` passou após a mudança.
 
+## Qwen3.5 Claude Opus abliterated
+
+O comparador agora solicita `n_probs` igual ao tamanho do vocabulário do GGUF, em vez de fixar 200.000 entradas. Isso permite comparar também o Qwen3.5, cujo vocabulário tem 248.320 tokens. No modelo `Huihui-Qwen3.5-4B-Claude-4.6-Opus-abliterated.Q4_K_M.gguf`, com prompt ChatML `Oi` seguido por `<think>`, os 248.320 logprobs foram comparados. O top ID coincidiu (`760`); a diferença da logprob líder foi `0,0173905`, o RMSE total `0,097666` e o erro absoluto máximo `0,479157`. Em geração greedy de oito tokens, os IDs e o texto coincidiram exatamente com a referência. Essa validação é curta, usa cache Vulkan limitado a 1 MiB e não cobre prompts longos.
+
 ## 🔬 Procedimento
 
 - Modelos GGUF no diretório compartilhado `%USERPROFILE%\Documents\Models`.
