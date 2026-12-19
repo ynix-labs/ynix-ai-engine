@@ -48,6 +48,8 @@ A v1.0 será considerada **100% pronta** quando todos os critérios de aceite ab
 
 **Prefill em lote — validação inicial (19/12/2026):** Qwen3 e Qwen2.5 agora processam projeções de vários tokens em lotes de até 128, preservando a atenção causal e o KV cache. Build Release, `ctest` e fixtures de projeção/MLP em lote passaram. Em quatro rodadas curtas aquecidas, o prefill aumentou de 5,82 para 6,65 tokens/s no Qwen3 e de 7,37 para 8,75 no Qwen2.5; os IDs greedy repetiram. Em prompts de 551 tokens, ambos preservaram oito IDs e não usaram fallback CPU. O prefill foi de 142,21 para 131,13 s no Qwen3 e de 94,67 para 91,81 s no Qwen2.5, uma execução por modelo. Os contadores de chamadas Vulkan em lote/isoladas caíram de 40.752/20.384 para 900/260 e de 42.264/21.140 para 900/260, respectivamente. Essa etapa permanece em validação: ainda faltam repetições longas, contextos próximos de 4.096 tokens e teste sob pressão de memória.
 
+**Fronteira de lote verificada (19/12/2026):** um fixture de 130 tokens força blocos de 128 + 2. Nos dois fixtures, Qwen2 e Qwen3, os logits do prefill coincidiram exatamente com 130 chamadas incrementais; o caso passou com Vulkan e com `VK_ICD_FILENAMES` apontando para um ICD inexistente, cobrindo também o fallback CPU.
+
 ## 🧭 Roadmap pós-v1.0: expansão e multimodal
 
 Os itens abaixo não bloqueiam a v1.0 e começam após fechar a validação numérica e o backend Vulkan nos dois modelos Qwen-alvo:

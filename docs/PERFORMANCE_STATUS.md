@@ -209,6 +209,8 @@ O prefill de Qwen3 e Qwen2.5 agora calcula as projeções independentes de vári
 
 Build Release e `ctest` passaram. Fixtures Vulkan comparam o novo GEMV por tokens com chamadas individuais nos tipos quantizados testados; outro fixture compara o MLP fundido com o resultado CPU para três tokens. No fixture de runtime, os logits do último token em prefill coincidem exatamente com a execução incremental para Qwen2 e Qwen3.
 
+Adicionei um fixture de 130 tokens para atravessar o limite do lote (128 + 2). Os logits finais coincidiram exatamente com 130 chamadas incrementais tanto em Qwen2 quanto em Qwen3; o teste passou com Vulkan e com o backend desabilitado para exercitar o fallback CPU.
+
 Quatro rodadas curtas por modelo repetiram os mesmos IDs greedy e registraram zero fallback de GEMV para CPU. Em cada execução curta, as chamadas em lote/isoladas caíram de 1.152/584 para 612/260 no Qwen3 e de 2.664/1.340 para 612/260 no Qwen2.5. Comparando com as quatro rodadas documentadas na seção anterior:
 
 | Modelo | Prefill aquecido antes → após | Ganho medido | Decode aquecido antes → após |

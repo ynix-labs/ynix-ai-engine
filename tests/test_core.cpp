@@ -877,7 +877,8 @@ std::vector<FixtureTensor> make_qwen_fixture_tensors(bool qwen3, std::size_t voc
 class TemporaryModel {
 public:
     explicit TemporaryModel(bool qwen3, bool corrupt_first_tensor_offset = false,
-                            std::uint32_t version = 3) {
+                            std::uint32_t version = 3,
+                            std::uint32_t context_length = 8) {
         const std::string architecture = qwen3 ? "qwen3" : "qwen2";
         auto tensors = make_qwen_fixture_tensors(qwen3);
         std::vector<std::byte> blob;
@@ -889,11 +890,12 @@ public:
         }
         if (corrupt_first_tensor_offset)
             tensors.front().offset = std::numeric_limits<std::uint64_t>::max();
-        auto header = make_header(architecture, tensors, version);
+        auto header = make_header(architecture, tensors, version, nullptr, nullptr, 3, context_length);
         const auto data_start = (header.size() + 31) & ~std::size_t{31};
-        header = make_header(architecture, tensors, version);
+        header = make_header(architecture, tensors, version, nullptr, nullptr, 3, context_length);
         require(header.size() <= data_start, "GGUF fixture header unexpectedly changed size");
-        path_ = std::filesystem::temp_directory_path() / (architecture + "_ynix_cpu_fixture.gguf");
+        path_ = std::filesystem::temp_directory_path() /
+            (architecture + "_ynix_cpu_fixture_" + std::to_string(context_length) + ".gguf");
         std::ofstream file(path_, std::ios::binary | std::ios::trunc);
         file.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
         const std::vector<std::byte> padding(data_start - header.size(), std::byte{0});
@@ -1014,6 +1016,20 @@ void test_tiny_qwen_forward(bool qwen3) {
     const auto incremental_logits = runtime.forward_token(1, 1);
     require(sequence_logits == incremental_logits,
             "raw prompt with token-ID suffix differs from incremental forward");
+
+    constexpr std::size_t chunk_boundary_prompt_tokens = 130;
+    std::vector<std::uint32_t> long_suffix(chunk_boundary_prompt_tokens - 1);
+    for (std::size_t i = 0; i < long_suffix.size(); ++i)
+        long_suffix[i] = static_cast<std::uint32_t>(1 + i % 3);
+    TemporaryModel long_fixture(qwen3, false, 3, 160);
+    ynix_ai_engine::QwenRuntime long_runtime(long_fixture.path(), 160);
+    const auto long_prefill_logits = long_runtime.evaluate_raw_prompt("a", long_suffix);
+    long_runtime.reset();
+    std::vector<float> long_incremental_logits = long_runtime.forward_token(0, 0);
+    for (std::size_t position = 1; position < chunk_boundary_prompt_tokens; ++position)
+        long_incremental_logits = long_runtime.forward_token(long_suffix[position - 1], position);
+    require(long_prefill_logits == long_incremental_logits,
+            "130-token prefill differs from incremental forward across the 128-token Vulkan chunk boundary");
 }
 
 void test_generation_stops_on_eos_and_respects_token_limit() {
