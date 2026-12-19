@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -145,6 +146,33 @@ HttpResponse error_response(int status, const std::string& message) {
                                                                        {"type", json_string("api_error")}})}}));
 }
 
+bool send_bytes(SOCKET client, std::string_view bytes) {
+    std::size_t offset = 0;
+    while (offset < bytes.size()) {
+        const auto remaining = bytes.size() - offset;
+        const int count = static_cast<int>(std::min<std::size_t>(remaining, static_cast<std::size_t>(INT_MAX)));
+        const int sent = send(client, bytes.data() + offset, count, 0);
+        if (sent == SOCKET_ERROR || sent == 0) return false;
+        offset += static_cast<std::size_t>(sent);
+    }
+    return true;
+}
+
+bool send_sse_event(SOCKET client, const JsonValue& value) {
+    const auto payload = "data: " + ynix_ai_engine::serialize_json(value) + "\n\n";
+    return send_bytes(client, payload);
+}
+
+bool begin_sse(SOCKET client) {
+    constexpr std::string_view headers =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"
+        "Cache-Control: no-cache, no-transform\r\nConnection: close\r\n"
+        "X-Accel-Buffering: no\r\nAccess-Control-Allow-Origin: *\r\n"
+        "Access-Control-Allow-Headers: Authorization, Content-Type\r\n"
+        "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\r\n";
+    return send_bytes(client, headers);
+}
+
 std::uint64_t metadata_integer(const ynix_ai_engine::GgufInfo& info, const std::string& key,
                               std::uint64_t fallback = 0) {
     const auto* value = info.find_metadata(key);
@@ -277,7 +305,8 @@ float float_option(const JsonValue& body, const char* key, float fallback) {
 }
 
 HttpResponse handle_request(const HttpRequest& request, ynix_ai_engine::QwenRuntime& runtime,
-                            const std::string& configured_key, const std::string& served_model) {
+                            const std::string& configured_key, const std::string& served_model,
+                            SOCKET client, bool& response_started) {
     if (request.method == "OPTIONS") {
         return {204, {}, "application/json; charset=utf-8"};
     }
@@ -310,8 +339,8 @@ HttpResponse handle_request(const HttpRequest& request, ynix_ai_engine::QwenRunt
         return error_response(404, "unknown endpoint");
 
     const auto body = ynix_ai_engine::parse_json(request.body);
-    if (const auto* stream = body.find("stream"); stream && stream->boolean() && *stream->boolean())
-        return error_response(400, "streaming responses are not supported yet");
+    const auto* stream_option = body.find("stream");
+    const bool streaming = stream_option && stream_option->boolean() && *stream_option->boolean();
 
     std::vector<ynix_ai_engine::ChatMessage> messages;
     if (request.path == "/v1/chat/completions") {
@@ -339,9 +368,36 @@ HttpResponse handle_request(const HttpRequest& request, ynix_ai_engine::QwenRunt
     if (options.temperature < 0.0f || !(options.top_p > 0.0f && options.top_p <= 1.0f))
         return error_response(400, "temperature must be non-negative and top_p must be in (0, 1]");
 
-    const auto result = runtime.generate(messages, options);
     static std::atomic_uint64_t request_number{0};
     const auto id = "ynix-" + std::to_string(++request_number);
+    if (streaming) {
+        if (!begin_sse(client)) { response_started = true; return {}; }
+        response_started = true;
+        const bool chat = request.path == "/v1/chat/completions";
+        const auto object_type = chat ? "chat.completion.chunk" : "text_completion";
+        if (chat && !send_sse_event(client, json_object({{"id", json_string(id)},
+                {"object", json_string(object_type)}, {"model", json_string(served_model)},
+                {"choices", JsonValue{JsonValue::Array{json_object({{"index", json_number(0)},
+                    {"delta", json_object({{"role", json_string("assistant")}})}, {"finish_reason", JsonValue{nullptr}}})}}}})))
+            return {};
+        const auto result = runtime.generate(messages, options, [&](std::string_view piece) {
+            JsonValue::Object choice{{"index", json_number(0)}, {"finish_reason", JsonValue{nullptr}}};
+            if (chat) choice.emplace("delta", json_object({{"content", json_string(std::string(piece))}}));
+            else choice.emplace("text", json_string(std::string(piece)));
+            if (!send_sse_event(client, json_object({{"id", json_string(id)}, {"object", json_string(object_type)},
+                    {"model", json_string(served_model)}, {"choices", JsonValue{JsonValue::Array{json_object(std::move(choice))}}}})))
+                throw std::runtime_error("cliente encerrou a conexao de streaming");
+        });
+        JsonValue::Object final_choice{{"index", json_number(0)}, {"finish_reason", json_string(result.finish_reason)}};
+        if (chat) final_choice.emplace("delta", json_object({}));
+        else final_choice.emplace("text", json_string(""));
+        send_sse_event(client, json_object({{"id", json_string(id)}, {"object", json_string(object_type)},
+            {"model", json_string(served_model)}, {"choices", JsonValue{JsonValue::Array{json_object(std::move(final_choice))}}}}));
+        send_bytes(client, "data: [DONE]\n\n");
+        return {};
+    }
+
+    const auto result = runtime.generate(messages, options);
     JsonValue::Array choices;
     if (request.path == "/v1/chat/completions") {
         JsonValue::Object message{{"role", json_string("assistant")}, {"content", json_string(result.text)}};
@@ -446,10 +502,11 @@ int server_main(int argc, wchar_t** argv) {
         try {
             const auto request = read_request(client.value);
             HttpResponse response;
-            try { response = handle_request(request, runtime, api_key, served_model); }
+            bool response_started = false;
+            try { response = handle_request(request, runtime, api_key, served_model, client.value, response_started); }
             catch (const std::invalid_argument& error) { response = error_response(400, error.what()); }
             catch (const std::exception& error) { response = error_response(500, error.what()); }
-            send_response(client.value, response);
+            if (!response_started) send_response(client.value, response);
         } catch (const std::exception& error) {
             send_response(client.value, error_response(400, error.what()));
         }

@@ -31,6 +31,44 @@ std::string read_string(const GgufInfo& info, const std::string& key) {
     return {};
 }
 
+std::string sanitize_utf8_prefix(std::string_view bytes, bool final, std::size_t& consumed) {
+    constexpr std::string_view replacement = "\xEF\xBF\xBD";
+    std::string output;
+    std::size_t cursor = 0;
+    while (cursor < bytes.size()) {
+        const auto lead = static_cast<unsigned char>(bytes[cursor]);
+        const std::size_t width = lead <= 0x7f ? 1 : lead >= 0xc2 && lead <= 0xdf ? 2
+            : lead >= 0xe0 && lead <= 0xef ? 3 : lead >= 0xf0 && lead <= 0xf4 ? 4 : 0;
+        if (width == 0) { output += replacement; ++cursor; continue; }
+        if (cursor + width > bytes.size()) {
+            if (!final) break;
+            output += replacement;
+            cursor = bytes.size();
+            break;
+        }
+        bool valid = true;
+        for (std::size_t offset = 1; valid && offset < width; ++offset)
+            valid = (static_cast<unsigned char>(bytes[cursor + offset]) & 0xc0) == 0x80;
+        if (valid && width == 3) {
+            const auto second = static_cast<unsigned char>(bytes[cursor + 1]);
+            valid = !((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0));
+        }
+        if (valid && width == 4) {
+            const auto second = static_cast<unsigned char>(bytes[cursor + 1]);
+            valid = !((lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90));
+        }
+        if (valid) {
+            output.append(bytes.substr(cursor, width));
+            cursor += width;
+        } else {
+            output += replacement;
+            ++cursor;
+        }
+    }
+    consumed = cursor;
+    return output;
+}
+
 QwenConfig read_config(const GgufInfo& info, std::size_t context_length) {
     QwenConfig config;
     config.architecture = read_string(info, "general.architecture");
@@ -298,7 +336,8 @@ std::vector<float> QwenRuntime::evaluate_raw_prompt(std::string_view prompt,
 }
 
 GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
-                                       const GenerationOptions& options) {
+                                       const GenerationOptions& options,
+                                       const std::function<void(std::string_view)>& on_token) {
     if (options.temperature < 0.0f) throw std::invalid_argument("temperature nao pode ser negativa");
     if (!(options.top_p > 0.0f && options.top_p <= 1.0f)) throw std::invalid_argument("top_p deve estar em (0, 1]");
     reset();
@@ -314,6 +353,7 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
 
     GenerationResult result;
     result.token_ids.reserve(options.max_tokens);
+    std::string pending_utf8;
     for (std::size_t generated = 0; generated < options.max_tokens; ++generated) {
         const auto next = choose_token(logits, options, random);
         if (next == tokenizer_.eos_token_id()) {
@@ -321,10 +361,23 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
             break;
         }
         result.token_ids.push_back(next);
-        result.text += tokenizer_.decode({next});
+        const auto piece = tokenizer_.decode({next});
+        result.text += piece;
+        if (on_token) {
+            pending_utf8 += piece;
+            std::size_t consumed = 0;
+            const auto safe = sanitize_utf8_prefix(pending_utf8, false, consumed);
+            if (!safe.empty()) on_token(safe);
+            pending_utf8.erase(0, consumed);
+        }
         if (generated + 1 < options.max_tokens)
             logits = forward_token(next, prompt_ids.size() + generated);
     }
+    std::size_t consumed = 0;
+    if (on_token && !pending_utf8.empty())
+        on_token(sanitize_utf8_prefix(pending_utf8, true, consumed));
+    std::size_t all_consumed = 0;
+    result.text = sanitize_utf8_prefix(result.text, true, all_consumed);
     return result;
 }
 

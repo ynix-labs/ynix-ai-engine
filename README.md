@@ -8,6 +8,8 @@ Engine de inferencia local, iniciada como projeto C++20 independente.
 - CPU e GPU Radeon RX 580 via Vulkan, com execucao hibrida quando necessario.
 - Segundo alvo de compatibilidade: Qwen2.5 Coder 3B.
 
+Os projetos locais compartilham `Documents\Models`; consulte [docs/SHARED_MODELS.md](docs/SHARED_MODELS.md). O estado atual de streaming e desempenho medido está em [docs/PERFORMANCE_STATUS.md](docs/PERFORMANCE_STATUS.md).
+
 ## Estado
 
 A engine lê cabeçalhos GGUF, preserva dados do tokenizer, indexa tensores e mapeia pesos sem copiar o arquivo inteiro para outro buffer de RAM. Há um caminho incremental CPU para Qwen2/Qwen3 que compõe embeddings, projeções, RMSNorm, SiLU, softmax, RoPE, atenção GQA, KV cache e logits de saída. O backend Vulkan executa GEMV quantizado Q4_K/Q6_K na GPU, com fallback CPU para operações/tensores não executados na GPU. O tokenizer BPE e as CLIs experimentais `generate`, `score` e `score-raw` estão incluídos. A geração greedy de quatro tokens foi comparada com `llama.cpp` nos dois modelos-alvo e coincidiu em IDs; a distribuição numérica completa, templates além dos casos cobertos, terminação em sequências longas, planejamento de VRAM e benchmarks ainda precisam de validação. O modo híbrido completo não está pronto.
@@ -27,7 +29,7 @@ cmake --build build-gcc
 ## Inspecionar um modelo
 
 ```powershell
-$model = Join-Path $env:USERPROFILE 'Documents\YnixCode\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf'
+$model = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Models\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf'
 $chatmlPrompt = "<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n"
 & ".\build-gcc\Ynix AI Engine.exe" inspect $model --validate
 & ".\build-gcc\Ynix AI Engine.exe" inspect "caminho\modelo.gguf" --tensors

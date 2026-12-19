@@ -4,7 +4,7 @@ Estado medido em 2026-12-17. Esta tabela separa leitura/validacao do arquivo de 
 
 ## Modelos de linguagem
 
-Os 14 arquivos de `models/language` passaram por `inspect --validate`: GGUF v3 reconhecido, limites de tensor dentro do arquivo e layouts quantizados conhecidos. Os 14 arquivos estao copiados em `Documentos/YnixCode`; dois ja existiam no destino e foram confirmados por SHA-256. Total copiado/verificado: 25,89 GiB.
+Os 14 arquivos de `models/language` passaram por `inspect --validate`: GGUF v3 reconhecido, limites de tensor dentro do arquivo e layouts quantizados conhecidos. Os 14 arquivos estao copiados em `%USERPROFILE%\Documents\Models`; dois ja existiam no destino e foram confirmados por SHA-256. Total copiado/verificado: 25,89 GiB.
 
 | Modelo | Arquitetura GGUF | Arquivo e tensores | Inferencia Ynix | Situacao / proxima correcao |
 |---|---|---|---|---|

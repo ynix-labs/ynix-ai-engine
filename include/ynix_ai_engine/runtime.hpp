@@ -6,6 +6,7 @@
 #include "ynix_ai_engine/vulkan_backend.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <random>
@@ -64,7 +65,8 @@ public:
     std::vector<float> evaluate_raw_prompt(std::string_view prompt,
                                           std::span<const std::uint32_t> suffix_token_ids = {});
     GenerationResult generate(const std::vector<ChatMessage>& messages,
-                              const GenerationOptions& options = {});
+                              const GenerationOptions& options = {},
+                              const std::function<void(std::string_view)>& on_token = {});
     void reset();
 
 private:

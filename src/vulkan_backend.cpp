@@ -36,6 +36,7 @@ struct VulkanBackend::Impl {
     VkPhysicalDevice physical_device{VK_NULL_HANDLE};
     VkDevice device{VK_NULL_HANDLE};
     VkQueue queue{VK_NULL_HANDLE};
+    VkFence submit_fence{VK_NULL_HANDLE};
     std::uint32_t queue_family{};
     VkCommandPool command_pool{VK_NULL_HANDLE};
     VkCommandBuffer command_buffer{VK_NULL_HANDLE};
@@ -123,6 +124,8 @@ struct VulkanBackend::Impl {
         check_vk(vkCreateDevice(physical_device, &device_info, nullptr, &device), "vkCreateDevice");
         volkLoadDevice(device);
         vkGetDeviceQueue(device, queue_family, 0, &queue);
+        VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        check_vk(vkCreateFence(device, &fence_info, nullptr, &submit_fence), "vkCreateFence");
 
         VkCommandPoolCreateInfo command_pool_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         command_pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -203,6 +206,7 @@ struct VulkanBackend::Impl {
             if (pipeline_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, pipeline_layout, nullptr);
             if (descriptor_layout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, descriptor_layout, nullptr);
             if (command_pool != VK_NULL_HANDLE) vkDestroyCommandPool(device, command_pool, nullptr);
+            if (submit_fence != VK_NULL_HANDLE) vkDestroyFence(device, submit_fence, nullptr);
             vkDestroyDevice(device, nullptr);
         }
         if (instance != VK_NULL_HANDLE) vkDestroyInstance(instance, nullptr);
@@ -273,8 +277,9 @@ struct VulkanBackend::Impl {
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &command_buffer;
-        check_vk(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit");
-        check_vk(vkQueueWaitIdle(queue), "vkQueueWaitIdle");
+        check_vk(vkResetFences(device, 1, &submit_fence), "vkResetFences");
+        check_vk(vkQueueSubmit(queue, 1, &submit, submit_fence), "vkQueueSubmit");
+        check_vk(vkWaitForFences(device, 1, &submit_fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     }
 
     Buffer& ensure_weights(const std::byte* key, std::span<const std::byte> bytes) {
