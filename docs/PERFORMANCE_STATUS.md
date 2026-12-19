@@ -40,6 +40,18 @@ Benchmark repetido no build atual, com o comando `benchmark`, prompt `Oi`, limit
 
 Esta rechecagem não demonstra ganho frente à medição anterior (5,71 e 6,99 tokens/s de decode). A variação reforça que oito tokens são uma amostra curta; a próxima otimização precisa reduzir as esperas CPU/GPU entre as projeções dependentes e deve ser avaliada com mais tokens e repetições antes de alegar aceleração.
 
+### Varredura do tamanho do grupo Vulkan
+
+Em cinco execuções por configuração (a primeira excluída da média), comparei `local_size_x` 64, 128 e 256 no mesmo shader GEMV e na RX 580. O teste `ctest` passou nas três configurações. A versão de 128 lanes apresentou a maior média nos dois modelos e foi mantida como padrão; as diferenças são pequenas e não conclusivas, portanto não devem ser tratadas como um ganho confirmado.
+
+| Lanes por grupo | Qwen3-4B decode | Qwen2.5-Coder-3B decode |
+|---:|---:|---:|
+| 64 | 5,43 tokens/s | 6,89 tokens/s |
+| 128 (atual) | 5,52 tokens/s | 6,92 tokens/s |
+| 256 | 5,47 tokens/s | 6,85 tokens/s |
+
+O resultado aponta que o tamanho do grupo não é o gargalo dominante: o melhor valor ficou cerca de 1% acima de 256 lanes, dentro da variação observada. O decode continua aproximadamente 3,8 vezes mais lento que a referência no Qwen3 e 3,5 vezes no Qwen2.5. Reduzir submissões e esperas entre operações dependentes exige um caminho fundido por camada; isso ainda não está implementado.
+
 ## Verificação do GEMV Vulkan paralelo
 
 Em 19/12/2026, o shader Q4_K/Q6_K foi alterado de uma invocação serial por linha de saída para uma redução cooperativa com 256 lanes por grupo de trabalho. Após regenerar o SPIR-V embutido, o teste de fixture CPU/Vulkan passou na RX 580. Em seguida, cada GGUF gerou oito tokens greedy para `Oi` pela CLI:
