@@ -190,6 +190,17 @@ Em 19/12/2026, o shader Q4_K/Q6_K foi alterado de uma invocação serial por lin
 
 Esses tempos incluem a inicialização da CLI, o mapeamento do GGUF, o pré-processamento do prompt e a geração. A repetição também se beneficia do cache de pipeline do driver. São verificações pontuais, não benchmarks controlados, e não podem ser comparadas diretamente com a medição HTTP anterior. Depois do ajuste UTF-8, os dois modelos foram executados novamente; quando o limite de tokens corta um caractere, os bytes finais incompletos são descartados e a resposta não termina com `�`. O desempenho dos dois modelos ainda fica abaixo de runtimes maduros: faltam medições controladas de pré-processamento/decodificação, pico de memória e sequências maiores, além de novas otimizações.
 
+### Benchmark repetido após o prefill seletivo — 19/12/2026
+
+Executei quatro rodadas por modelo com a CLI Release, prompt `Oi`, oito tokens de saída e uma instância do runtime por modelo. A primeira rodada foi excluída da média aquecida. Os IDs greedy foram idênticos entre as quatro execuções e houve zero fallback de GEMV para CPU.
+
+| Modelo | Prefill aquecido | Decode aquecido | Pico working set | Pico device-local do engine |
+|---|---:|---:|---:|---:|
+| Huihui Qwen3 4B | 5,82 tokens/s | 6,00 tokens/s | 2.473,7 MiB | 2.375,2 MiB |
+| Qwen2.5 Coder 3B | 7,37 tokens/s | 7,58 tokens/s | 1.930,2 MiB | 1.834,0 MiB |
+
+O comando foi `benchmark <modelo> Oi 8 4`. A média de prefill aquecida usa três rodadas; as taxas de decode variaram de 5,96 a 6,07 tokens/s no Qwen3 e de 7,51 a 7,72 no Qwen2.5. O resultado é repetível nessa carga curta, mas não mede respostas longas nem confirma a aceleração de prompts extensos. A próxima etapa de desempenho continua sendo prefill em lote e redução das sincronizações entre CPU e GPU.
+
 ## 🔗 Navegação
 
 [CLI e benchmark](CLI.md) · [API HTTP](API.md) · [Respostas em fluxo](STREAMING.md) · [Roadmap](../ROADMAP.md) · [Índice](README.md)

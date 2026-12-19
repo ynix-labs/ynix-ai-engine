@@ -42,6 +42,8 @@ A v1.0 será considerada **100% pronta** quando todos os critérios de aceite ab
 
 **Prefill — otimização inicial (19/12/2026):** o runtime agora pula a normalização final e a projeção do vocabulário nos tokens de entrada anteriores ao último. Todas as camadas e atualizações do KV cache continuam ocorrendo; a mudança foi coberta por teste de logits e as sequências greedy dos dois modelos-alvo permaneceram idênticas em prompts reproduzíveis de 551 tokens. Uma execução por modelo mediu 142,21 s no Qwen3 (antes 150,24 s) e 94,67 s no Qwen2.5 (antes 106,79 s); amostras únicas não comprovam ganho estável. O prefill em lote e benchmarks repetidos permanecem pendentes.
 
+**Repetibilidade de benchmark (19/12/2026):** quatro execuções por modelo com prompt `Oi` e oito tokens confirmaram IDs greedy idênticos entre as rodadas, zero fallback de GEMV para CPU e taxas aquecidas estáveis nessa carga curta: prefill/decode de 5,82/6,00 tokens/s no Qwen3 e 7,37/7,58 no Qwen2.5. Isso não valida respostas longas nem prefill extenso; processamento em lote continua pendente.
+
 ## 🧭 Roadmap pós-v1.0: expansão e multimodal
 
 Os itens abaixo não bloqueiam a v1.0 e começam após fechar a validação numérica e o backend Vulkan nos dois modelos Qwen-alvo:
