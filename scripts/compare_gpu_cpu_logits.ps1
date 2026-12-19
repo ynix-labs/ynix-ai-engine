@@ -25,8 +25,22 @@ foreach ($model in $models) {
     try {
         & $EngineExe dump-logits-raw $model $Prompt $SuffixTokenIds $gpuFile --context $Context
         if ($LASTEXITCODE -ne 0) { throw "GPU logits failed for $model" }
-        & $EngineExe dump-logits-raw $model $Prompt $SuffixTokenIds $cpuFile --context $Context --gpu-memory-limit-mib 1
-        if ($LASTEXITCODE -ne 0) { throw "CPU logits failed for $model" }
+        $previousIcd = $env:VK_ICD_FILENAMES
+        try {
+            # A small cache limit can still run smaller tensors on Vulkan.
+            # Disable the loader only for the CPU reference process.
+            $env:VK_ICD_FILENAMES = Join-Path $env:TEMP "ynix-vulkan-disabled-$runId.json"
+            $diagnostics = @(& $EngineExe diagnostics)
+            if ($LASTEXITCODE -ne 0 -or ($diagnostics -match '(?m)^Vulkan compute:')) {
+                throw 'Could not verify that the CPU-only process has Vulkan disabled.'
+            }
+            & $EngineExe dump-logits-raw $model $Prompt $SuffixTokenIds $cpuFile --context $Context
+            if ($LASTEXITCODE -ne 0) { throw "CPU logits failed for $model" }
+        }
+        finally {
+            if ($null -eq $previousIcd) { Remove-Item Env:VK_ICD_FILENAMES -ErrorAction SilentlyContinue }
+            else { $env:VK_ICD_FILENAMES = $previousIcd }
+        }
 
         $gpuBytes = [System.IO.File]::ReadAllBytes($gpuFile)
         $cpuBytes = [System.IO.File]::ReadAllBytes($cpuFile)
@@ -53,6 +67,7 @@ foreach ($model in $models) {
 
         [pscustomobject]@{
             Model = [System.IO.Path]::GetFileName($model)
+            Comparison = 'Vulkan automatic budget vs. CPU-only (ICD disabled)'
             Context = $Context
             VocabularyEntries = $count
             GpuTopId = $gpuTopId

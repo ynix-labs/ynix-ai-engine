@@ -95,14 +95,14 @@ O dispositivo enumerado pelo loader é `AMD Radeon RX 580 2048SP`; o driver info
 
 ### Logits completos: GPU versus CPU
 
-`scripts/compare_gpu_cpu_logits.ps1` exporta o vocabulário completo dos dois caminhos para o mesmo prompt ChatML, contexto 64 e token de sufixo fixo `506`. O caminho GPU usa o backend normal; o caminho CPU limita o cache de pesos Vulkan a 1 MiB. Na RX 580, ambos produziram o mesmo top ID e diferenças pequenas nas 151.936 entradas:
+`scripts/compare_gpu_cpu_logits.ps1` exporta o vocabulário completo dos dois caminhos para o mesmo prompt ChatML, contexto 64 e token de sufixo fixo `506`. O caminho GPU usa o backend normal. A versão anterior do comparador chamava de CPU uma execução com cache Vulkan de 1 MiB, mas tensores menores ainda podiam usar a GPU; os valores antigos abaixo foram substituídos por esta execução estritamente CPU-only, que desativa o ICD Vulkan apenas no processo comparado. Na RX 580, os dois caminhos mantiveram o mesmo top ID, mas as diferenças completas são relevantes:
 
 | Modelo | Top ID GPU/CPU | Erro absoluto máximo de logit | RMSE de logit | Entradas |
 | --- | ---: | ---: | ---: | ---: |
-| Huihui Qwen3 4B | `72 / 72` | `8.11e-5` | `1.81e-5` | 151,936 |
-| Qwen2.5 Coder 3B | `72 / 72` | `6.68e-5` | `1.41e-5` | 151,936 |
+| Huihui Qwen3 4B | `72 / 72` | `0.7322981` | `0.1626688` | 151,936 |
+| Qwen2.5 Coder 3B | `72 / 72` | `0.8623744` | `0.1749663` | 151,936 |
 
-Isso confirma a concordância dos caminhos GPU e CPU do Ynix para este prefixo. Não resolve a diferença frente aos logits do `llama.cpp` nem valida outros tokens, comprimentos ou camadas; o critério numérico continua aberto.
+O top ID coincidente não implica que os vetores de logits sejam próximos: o RMSE agora mede uma execução Vulkan automática contra CPU sem ICD. A diferença pode incluir a matemática do kernel, acumulação e o produto CPU `Q4_K × Q8_K` versus ativação F32 no Vulkan. Os números não isolam qual componente causa o erro e não resolvem a diferença frente ao `llama.cpp`; o critério numérico continua aberto.
 
 ### Distribuição completa direta por `llama-server`
 

@@ -63,6 +63,10 @@ try {
         # Disable Vulkan only in the Ynix child process. A small cache limit
         # can still run small projections on the GPU and is not CPU-only.
         $env:VK_ICD_FILENAMES = Join-Path $env:TEMP ("ynix-vulkan-disabled-{0}.json" -f [guid]::NewGuid().ToString('N'))
+        $diagnostics = @(& $EngineExe diagnostics)
+        if ($LASTEXITCODE -ne 0 -or ($diagnostics -match '(?m)^Vulkan compute:')) {
+            throw 'Could not verify that the CPU-only process has Vulkan disabled.'
+        }
     }
     $ynixOutput = @(& $EngineExe @generateArguments)
 }
