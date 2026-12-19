@@ -27,7 +27,7 @@ O comando `Ynix AI Engine.exe benchmark` mantém uma instância do runtime e do 
 
 Os mesmos arquivos GGUF foram executados na mesma RX 580 pela CLI local do `llama.cpp` (`-n 8 --temp 0 -st -dev Vulkan0 -ngl all --no-warmup --perf`). A referência informou 20,8 tokens/s para Qwen3 e 24,4 tokens/s para Qwen2.5. Portanto, o decode do Ynix está cerca de 3,6 e 3,5 vezes mais lento, respectivamente. São benchmarks curtos de verificação na GPU, não uma suíte completa; a formatação dos prompts varia entre as CLIs, então as taxas de prefill não são diretamente comparáveis. As repetições do Ynix mantiveram os mesmos IDs greedy e registraram zero fallback de GEMV para CPU, confirmando o uso do backend Vulkan. O comando `benchmark` exclui a construção do modelo dos tempos por execução e desconsidera a primeira execução ao calcular a média sustentada.
 
-A diferença de desempenho ainda é um alvo importante de otimização. O runtime continua cruzando a fronteira entre CPU e GPU após cada projeção dependente e usa GEMV no prefill do prompt; ainda não há kernels fundidos para camadas completas do Transformer nem prefill em lote. O benchmark já registra working set, commit e alocações device-local do engine nos dois modelos-alvo. O fallback híbrido foi medido com o cache Vulkan limitado em ambos; ainda faltam contextos maiores, contenção real por outros processos da GPU e comparações de desempenho com mais execuções.
+A diferença de desempenho ainda é um alvo importante de otimização. O runtime continua cruzando a fronteira entre CPU e GPU após cada projeção dependente e usa GEMV no prefill do prompt; ainda não há kernels fundidos para camadas completas do Transformer nem prefill em lote. O benchmark já registra working set, commit e alocações device-local do engine nos dois modelos-alvo. O fallback híbrido foi validado com limites explícitos e pressão concorrente; ainda faltam contextos próximos ao limite configurado e comparações de desempenho com mais execuções.
 
 ### Reuso dos fatores trigonométricos do RoPE
 
@@ -83,6 +83,17 @@ Para testar o orçamento dinâmico do driver, mantive três servidores Ynix com 
 
 As sequências foram `81096 0 26525 232 45674 39486 30 26525 232` e `42719 1953 0 45674 1133 704 86059 277 24709 73158 30`, respectivamente. Os contadores confirmam que cada processo combinou trabalho Vulkan e CPU durante a concorrência. As alocações da tabela são apenas as feitas por cada instância do engine; as taxas não são comparáveis aos benchmarks isolados. Depois do teste, os três servidores foram encerrados e nenhum processo servidor permaneceu ativo. `ctest` passou.
 
+### Prefill e crescimento do KV cache com 551 tokens — 19/12/2026
+
+Para ultrapassar a reserva inicial de 64 posições do KV cache, gerei um prompt com 20 registros numerados, usando o texto `Registro N : a equipe valida cada peso quantizado e confere as saídas de tokens antes de iniciar a geração.` O conteúdo do usuário foi tokenizado em 551 IDs em ambos os modelos; depois do template, o runtime percorreu o prompt completo e gerou quatro tokens no Vulkan sem fallback para CPU.
+
+| Modelo | Tokens no conteúdo | Prefill | Decode | Working set máximo | Commit privado máximo | Alocações Vulkan do engine |
+|---|---:|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B | 551 | 150,24 s (3,72 tokens/s) | 0,98 s (4,10 tokens/s) | 2.629,3 MiB | 2.788,9 MiB | 2.375,2 MiB |
+| Qwen2.5 Coder 3B | 551 | 106,79 s (5,43 tokens/s) | 0,59 s (6,81 tokens/s) | 1.970,8 MiB | 2.050,4 MiB | 1.834,0 MiB |
+
+Os dois prompts passaram várias vezes da reserva inicial do KV cache e chegaram à geração sem erro. Esse resultado valida somente a expansão até cerca de 551 tokens, não o limite de contexto de 4.096 nem os contextos nativos declarados nos GGUF. O prefill sequencial continua lento; a próxima otimização de alto impacto é processar tokens de entrada em lote.
+
 ### Pico de memória no benchmark — 19/12/2026
 
 O comando `benchmark` agora informa o pico de working set do processo, o pico de memória privada comprometida e o pico de alocações device-local feitas pelo próprio backend Vulkan. Os valores vêm das contagens de memória do Windows e dos tamanhos reais de `VkDeviceMemory` alocados pelo backend, respectivamente.
@@ -92,7 +103,7 @@ O comando `benchmark` agora informa o pico de working set do processo, o pico de
 | Huihui Qwen3 4B Q4_K_M | 2.469,9 MiB | 2.514,9 MiB | 2.375,2 MiB | 2.375,2 MiB |
 | Qwen2.5 Coder 3B Q4_K_M | 1.925,9 MiB | 1.978,9 MiB | 1.833,9 MiB | 1.834,0 MiB |
 
-Medições feitas na RX 580 pelo benchmark Release, prompt `Oi`, limite de 16 tokens, três execuções no mesmo processo; a geração encerrou por EOS após 9 IDs no Qwen3 e 11 no Qwen2.5. O pico do working set e do commit é do processo inteiro desde a carga do modelo. O contador Vulkan soma somente alocações device-local feitas por esta instância do engine; não mede uso de outros processos nem toda a ocupação reportada pelo driver. Portanto estes números servem como pico de memória do Ynix, não como leitura da VRAM total disponível/ocupada na placa. Contextos maiores, falta de VRAM e outros modelos ainda precisam ser medidos.
+Medições feitas na RX 580 pelo benchmark Release, prompt `Oi`, limite de 16 tokens, três execuções no mesmo processo; a geração encerrou por EOS após 9 IDs no Qwen3 e 11 no Qwen2.5. O pico do working set e do commit é do processo inteiro desde a carga do modelo. O contador Vulkan soma somente alocações device-local feitas por esta instância do engine; não mede uso de outros processos nem toda a ocupação reportada pelo driver. Portanto estes números servem como pico de memória do Ynix, não como leitura da VRAM total disponível/ocupada na placa. As medições de 551 tokens passaram nos dois modelos; contextos próximos ao limite configurado ainda precisam ser medidos.
 
 O backend consulta `VK_EXT_memory_budget` na RX 580 e limita o cache de pesos a 75% do orçamento device-local que resta no momento da inicialização. Antes de carregar cada tensor novo, atualiza o orçamento e recorre à CPU se a margem segura disponível for insuficiente. `vulkan-info` mostra heap, orçamento, uso, disponibilidade e limite efetivo. Na leitura registrada, o driver reportou heap local de 8.192 MiB, orçamento de 7.367,8 MiB e uso de 2,2 MiB; o limite do cache ficou em 5.524,2 MiB. Com esse limite, ambos os GGUF-alvo executaram no Vulkan com zero fallback de GEMV para CPU; o cache residente medido foi 2.375,2 MiB no Qwen3 e 1.833,9 MiB no Qwen2.5. O valor do heap reportado pelo driver não deve ser tratado como capacidade física confirmada da placa; o orçamento dinâmico é o valor usado para a reserva.
 
@@ -115,7 +126,7 @@ Esta rechecagem não demonstra ganho frente à medição anterior (5,71 e 6,99 t
 
 O `CpuKvCache` agora reserva inicialmente até 64 tokens por camada e reutiliza um único vetor de scores entre cabeças, camadas e passos. Isso elimina as realocações iniciais dos vetores K/V durante a primeira janela e a alocação de scores a cada chamada de atenção; contextos maiores continuam crescendo sob demanda. A reserva inicial do Qwen3 4B fica em aproximadamente 18,9 MiB para K/V, sem alocar a capacidade máxima do contexto antecipadamente.
 
-Build Release e `ctest` passaram. No benchmark de três rodadas com limite de 32 tokens e prompt `Oi`, o Qwen3 encerrou após 9 IDs por EOS, com decode aquecido de 5,24 tokens/s; o Qwen2.5 encerrou após 11 IDs, com 6,85 tokens/s. Os IDs greedy foram repetíveis e houve zero fallback de GEMV para CPU. Como essa mudança afeta alocações/scratch da CPU e o fluxo medido executa as projeções na GPU, os números não demonstram ganho de velocidade; a melhoria confirmada aqui é reduzir alocações no caminho de atenção da CPU. Ainda falta medir cenários de fallback CPU e contextos longos.
+Build Release e `ctest` passaram. No benchmark de três rodadas com limite de 32 tokens e prompt `Oi`, o Qwen3 encerrou após 9 IDs por EOS, com decode aquecido de 5,24 tokens/s; o Qwen2.5 encerrou após 11 IDs, com 6,85 tokens/s. Os IDs greedy foram repetíveis e houve zero fallback de GEMV para CPU. Como essa mudança afeta alocações/scratch da CPU e o fluxo medido executa as projeções na GPU, os números não demonstram ganho de velocidade; a melhoria confirmada aqui é reduzir alocações no caminho de atenção da CPU. Os prompts de 551 tokens validaram a expansão acima de 64; ainda faltam testes próximos ao limite de 4.096 tokens e no fallback exclusivamente CPU.
 
 ### Varredura do tamanho do grupo Vulkan
 
