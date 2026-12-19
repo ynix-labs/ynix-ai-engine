@@ -201,6 +201,8 @@ Executei quatro rodadas por modelo com a CLI Release, prompt `Oi`, oito tokens d
 
 O comando foi `benchmark <modelo> Oi 8 4`. A média de prefill aquecida usa três rodadas; as taxas de decode variaram de 5,96 a 6,07 tokens/s no Qwen3 e de 7,51 a 7,72 no Qwen2.5. O resultado é repetível nessa carga curta, mas não mede respostas longas nem confirma a aceleração de prompts extensos. A próxima etapa de desempenho continua sendo prefill em lote e redução das sincronizações entre CPU e GPU.
 
+O contador registrou, por geração, 288 chamadas Vulkan em lote e 146 GEMVs isolados no Qwen3; no Qwen2.5, 666 chamadas em lote e 335 GEMVs isolados. Cada caminho Vulkan encerra a submissão esperando uma fence antes de devolver resultados ao host. Isso confirma que a frequência de ida e volta CPU/GPU é um alvo concreto: o próximo desenho deve manter ativações intermediárias no dispositivo e agrupar etapas dependentes, além de processar o prefill em lote.
+
 ## 🔗 Navegação
 
 [CLI e benchmark](CLI.md) · [API HTTP](API.md) · [Respostas em fluxo](STREAMING.md) · [Roadmap](../ROADMAP.md) · [Índice](README.md)
