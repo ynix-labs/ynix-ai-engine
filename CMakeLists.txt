@@ -13,6 +13,7 @@ add_library(ynix_ai_engine_core STATIC
     src/cpu.cpp
     src/ops.cpp
     src/tokenizer.cpp
+    src/sampler.cpp
     src/runtime.cpp
     src/vulkan_backend.cpp
     src/json.cpp

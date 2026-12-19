@@ -39,6 +39,8 @@ Invoke-RestMethod http://127.0.0.1:8080/v1/chat/completions `
 
 Para receber a resposta token por token, adicione `stream = $true` ao corpo e siga o [guia de SSE](STREAMING.md).
 
+As duas rotas de geração aceitam `temperature`, `top_k`, `top_p`, `max_tokens` e `seed`. Temperatura `0` seleciona greedy; `top_k = 0` desativa esse corte e `top_p` precisa estar no intervalo `(0, 1]`. `seed` é opcional e usa `0` quando omitida; enviar o mesmo modelo, prompt, parâmetros e seed reproduz a mesma sequência na mesma build, backend e hardware. Como o JSON é lido por meio de valores IEEE-754, o seed precisa ser um inteiro entre `0` e `9007199254740991` para não perder precisão.
+
 ## Acesso pela rede
 
 Para aceitar conexões de outras máquinas, configure `--host 0.0.0.0` e forneça uma chave com `--api-key`. O servidor exige a chave para esse bind. A engine não termina TLS; use um proxy reverso com TLS e regras de rede apropriadas ao expor o serviço fora do computador local.

@@ -5,6 +5,7 @@
 #include "ynix_ai_engine/tokenizer.hpp"
 #include "ynix_ai_engine/runtime.hpp"
 #include "ynix_ai_engine/json.hpp"
+#include "../src/sampler.hpp"
 
 #include <array>
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -523,6 +525,68 @@ void test_transformer_ops() {
     require(multi_head_rope == rope_reference, "multi-head RoPE optimization changed numeric results");
 }
 
+void test_sampler_options_and_seed() {
+    using ynix_ai_engine::GenerationOptions;
+    using ynix_ai_engine::detail::choose_token;
+    const std::array<float, 4> logits{0.0f, 1.0f, 2.0f, 3.0f};
+    GenerationOptions options;
+    std::mt19937_64 random(1);
+    require(choose_token(logits, options, random) == 3, "greedy sampler did not select the highest logit");
+
+    options.temperature = 1.0f;
+    options.top_k = 1;
+    options.top_p = 0.1f;
+    require(choose_token(logits, options, random) == 3, "top_k=1 should select the highest logit");
+
+    options.top_k = 2;
+    options.top_p = 1.0f;
+    std::mt19937_64 first_random(42), second_random(42), other_random(99);
+    bool sampled_second_choice = false;
+    bool sampled_top_choice = false;
+    bool differs_from_other_seed = false;
+    for (int i = 0; i < 128; ++i) {
+        const auto first = choose_token(logits, options, first_random);
+        const auto repeated = choose_token(logits, options, second_random);
+        const auto different = choose_token(logits, options, other_random);
+        require(first == repeated, "sampler seed did not reproduce the same token sequence");
+        require(first >= 2 && first <= 3, "top-k sampler selected a token outside its candidate set");
+        sampled_second_choice |= first == 2;
+        sampled_top_choice |= first == 3;
+        differs_from_other_seed |= first != different;
+    }
+    require(sampled_second_choice && sampled_top_choice, "top-k sampler did not sample both retained candidates");
+    require(differs_from_other_seed, "different seeds produced the same complete sample sequence");
+
+    options.top_k = 0;
+    options.top_p = 0.5f;
+    const std::array<float, 4> peaked_logits{0.0f, 0.0f, 0.0f, 100.0f};
+    for (int i = 0; i < 16; ++i)
+        require(choose_token(peaked_logits, options, random) == 3, "top-p did not retain the leading candidate");
+
+    for (const auto invalid : {-1.0f, std::numeric_limits<float>::quiet_NaN(),
+                               std::numeric_limits<float>::infinity()}) {
+        options.temperature = invalid;
+        bool rejected = false;
+        try { ynix_ai_engine::detail::validate_generation_options(options); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "sampler accepted invalid temperature");
+    }
+    options.temperature = 1.0f;
+    for (const auto invalid : {0.0f, 1.1f, std::numeric_limits<float>::quiet_NaN()}) {
+        options.top_p = invalid;
+        bool rejected = false;
+        try { ynix_ai_engine::detail::validate_generation_options(options); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "sampler accepted invalid top_p");
+    }
+    options.top_p = 1.0f;
+    const std::array<float, 2> invalid_logits{0.0f, std::numeric_limits<float>::quiet_NaN()};
+    bool rejected_logits = false;
+    try { choose_token(invalid_logits, options, random); }
+    catch (const std::runtime_error&) { rejected_logits = true; }
+    require(rejected_logits, "sampler accepted non-finite logits");
+}
+
 void test_gqa_kv_cache() {
     ynix_ai_engine::CpuKvCache cache(1, 4, 2, 1, 2);
     const std::array<float, 4> q{1, 0, 0, 1};
@@ -863,6 +927,7 @@ int main() {
         test_vulkan_fused_swiglu();
         test_cpu_load_fp16_subnormals();
         test_transformer_ops();
+        test_sampler_options_and_seed();
         test_gqa_kv_cache();
         test_tokenizer_special_tokens();
         test_tokenizer_utf8_byte_bpe();

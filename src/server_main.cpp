@@ -301,7 +301,22 @@ float float_option(const JsonValue& body, const char* key, float fallback) {
     if (!value) return fallback;
     const auto* number = value->number();
     if (!number || !std::isfinite(*number)) throw std::invalid_argument(std::string("invalid numeric field: ") + key);
-    return static_cast<float>(*number);
+    const auto result = static_cast<float>(*number);
+    if (!std::isfinite(result) || (*number != 0.0 && result == 0.0f))
+        throw std::invalid_argument(std::string("numeric field out of range: ") + key);
+    return result;
+}
+
+std::uint64_t uint64_option(const JsonValue& body, const char* key, std::uint64_t fallback) {
+    const auto* value = body.find(key);
+    if (!value) return fallback;
+    const auto* number = value->number();
+    // JSON numbers are parsed as double, so accept only the exactly representable integer range.
+    constexpr double max_exact_integer = 9007199254740991.0;
+    if (!number || !std::isfinite(*number) || *number < 0.0 || std::floor(*number) != *number ||
+        *number > max_exact_integer)
+        throw std::invalid_argument(std::string("invalid integer field: ") + key);
+    return static_cast<std::uint64_t>(*number);
 }
 
 HttpResponse handle_request(const HttpRequest& request, ynix_ai_engine::QwenRuntime& runtime,
@@ -365,6 +380,7 @@ HttpResponse handle_request(const HttpRequest& request, ynix_ai_engine::QwenRunt
     options.top_k = number_option(body, "top_k", 40, 1000000);
     options.temperature = float_option(body, "temperature", 0.0f);
     options.top_p = float_option(body, "top_p", 1.0f);
+    options.seed = uint64_option(body, "seed", 0);
     if (options.temperature < 0.0f || !(options.top_p > 0.0f && options.top_p <= 1.0f))
         return error_response(400, "temperature must be non-negative and top_p must be in (0, 1]");
 
