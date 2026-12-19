@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory = $true)] [string] $ReferencePrompt,
     [string] $UserPrompt = 'Oi',
     [int] $MaxTokens = 16,
+    [uint32] $GpuMemoryLimitMiB = 0,
+    [switch] $CpuOnly,
     [string] $EngineExe = (Join-Path $PSScriptRoot '..\build-gcc\Ynix AI Engine.exe')
 )
 
@@ -51,7 +53,23 @@ if ($referenceResponse.stop_type -eq 'eos' -and $referenceIds.Count -gt 0) {
     else { $referenceIds = @() }
 }
 
-$ynixOutput = @(& $EngineExe generate $Model $UserPrompt $MaxTokens --ids)
+$generateArguments = @('generate', $Model, $UserPrompt, "$MaxTokens", '--ids')
+if (-not $CpuOnly -and $GpuMemoryLimitMiB -gt 0) {
+    $generateArguments += @('--gpu-memory-limit-mib', "$GpuMemoryLimitMiB")
+}
+$previousIcd = $env:VK_ICD_FILENAMES
+try {
+    if ($CpuOnly) {
+        # Disable Vulkan only in the Ynix child process. A small cache limit
+        # can still run small projections on the GPU and is not CPU-only.
+        $env:VK_ICD_FILENAMES = Join-Path $env:TEMP ("ynix-vulkan-disabled-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    }
+    $ynixOutput = @(& $EngineExe @generateArguments)
+}
+finally {
+    if ($null -eq $previousIcd) { Remove-Item Env:VK_ICD_FILENAMES -ErrorAction SilentlyContinue }
+    else { $env:VK_ICD_FILENAMES = $previousIcd }
+}
 if ($LASTEXITCODE -ne 0) { throw 'Ynix generate falhou.' }
 $generatedLine = $ynixOutput | Where-Object { $_ -match '^Generated IDs:' } | Select-Object -Last 1
 if (-not $generatedLine) { throw 'Ynix generate não retornou os IDs gerados.' }
@@ -79,6 +97,7 @@ if ($firstMismatch -lt 0 -and $ynixIds.Count -ne $referenceIds.Count) { $firstMi
     YnixText = $ynixText
     ReferenceText = $referenceResponse.content
     DecodedTextMatch = ($ynixText -ceq $referenceResponse.content)
+    Backend = if ($CpuOnly) { 'CPU (Vulkan ICD disabled)' } elseif ($GpuMemoryLimitMiB -gt 0) { "Vulkan cache limit $GpuMemoryLimitMiB MiB with CPU fallback" } else { 'automatic Vulkan budget' }
     YnixIds = $ynixIds -join ' '
     ReferenceIds = $referenceIds -join ' '
     ExactMatch = ($firstMismatch -lt 0)

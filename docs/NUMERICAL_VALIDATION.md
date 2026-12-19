@@ -152,6 +152,8 @@ O script `scripts/compare_reference_server_logits.ps1` agora aceita `-CpuOnly`, 
   -SuffixTokenIds 81096,0 -Context 256 -CpuOnly
 ```
 
+O comparador `scripts/compare_reference_generation.ps1` também aceita `-CpuOnly` para comparar sequências greedy com Vulkan desativado somente no processo de geração do Ynix. `-GpuMemoryLimitMiB N` limita o cache Vulkan e mantém fallback por tensor; `0` (padrão) seleciona o orçamento automático. Na rechecagem CPU-only do Huihui Qwen3 com o prompt `Oi` e oito tokens, a divergência começou no terceiro ID: Ynix `26525`, referência `232`; os IDs seguintes coincidiram até o limite da resposta. Ambos decodificaram o mesmo texto legível, mas igualdade de texto não substitui paridade de tokens ou logits.
+
 Exemplo de comparação reproduzível do Qwen3:
 
 ```powershell

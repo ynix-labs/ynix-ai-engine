@@ -44,6 +44,8 @@ O backend consulta `VK_EXT_memory_budget` na RX 580 e limita o cache de pesos a 
 
 Revalidação após a proteção dinâmica, com uma rodada curta de oito tokens por modelo: os IDs greedy foram repetíveis, houve zero fallback de GEMV para CPU e os resultados foram 6,17 tokens/s no Qwen3-4B e 7,88 tokens/s no Qwen2.5-Coder-3B. Working set máximo: 2.468,4/1.925,7 MiB; pico device-local do engine: 2.375,2/1.834,0 MiB, respectivamente. Uma rodada é apenas verificação funcional, não benchmark comparativo de desempenho.
 
+Validação de fallback integral em CPU com `--gpu-memory-limit-mib 1` (Qwen3) e ICD Vulkan desativado (Qwen2.5): ambos geraram oito IDs greedy sem submissões Vulkan. O Qwen3 produziu `81096 0 26525 232 45674 39486 30 26525` em 7,34 s no total, com 4.048 projeções atendidas pelo fallback; decode de 3,02 tokens/s. O comparador confirmou divergência ante o `llama-server` CPU no terceiro ID (`26525` vs. `232`), embora o texto decodificado coincida. O Qwen2.5 produziu `42719 1953 0 45674 1133 704 86059 277`, com 9.361 projeções CPU e decode de 3,55 tokens/s; os oito IDs coincidem com o prefixo validado anteriormente para esse modelo. Essas rodadas confirmam que ambos conseguem executar sem Vulkan, mas a diferença de token ainda bloqueia paridade numérica do Qwen3.
+
 ### Rechecagem na RX 580 — 19/12/2026
 
 Benchmark repetido no build atual, com o comando `benchmark`, prompt `Oi`, limite de oito tokens e três execuções por modelo. A primeira execução foi excluída da média aquecida. Os IDs greedy foram idênticos entre as três rodadas e o runtime registrou zero fallback de GEMV para CPU.
