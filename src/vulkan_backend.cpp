@@ -28,6 +28,7 @@ struct Buffer {
     VkDeviceSize allocation_size{};
     VkDeviceSize size{};
     void* mapped{};
+    bool device_local{};
 };
 
 } // namespace
@@ -54,6 +55,8 @@ struct VulkanBackend::Impl {
     std::size_t configured_weight_budget{};
     std::size_t effective_weight_budget{};
     std::size_t resident_weight_bytes{};
+    std::size_t current_device_local_bytes{};
+    std::size_t peak_device_local_bytes{};
     Buffer staging;
     Buffer input;
     Buffer output;
@@ -261,9 +264,18 @@ struct VulkanBackend::Impl {
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = find_memory_type(requirements.memoryTypeBits, properties_required);
+            result.device_local = (memory_properties.memoryTypes[allocation.memoryTypeIndex].propertyFlags &
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
             check_vk(vkAllocateMemory(device, &allocation, nullptr, &result.memory), "vkAllocateMemory");
             check_vk(vkBindBufferMemory(device, result.handle, result.memory, 0), "vkBindBufferMemory");
             if (map) check_vk(vkMapMemory(device, result.memory, 0, VK_WHOLE_SIZE, 0, &result.mapped), "vkMapMemory");
+            if (result.device_local) {
+                const auto allocation_size = static_cast<std::size_t>(result.allocation_size);
+                if (allocation_size > std::numeric_limits<std::size_t>::max() - current_device_local_bytes)
+                    throw std::overflow_error("contagem de alocacoes Vulkan excedeu limite");
+                current_device_local_bytes += allocation_size;
+                peak_device_local_bytes = std::max(peak_device_local_bytes, current_device_local_bytes);
+            }
         } catch (...) {
             if (result.mapped) vkUnmapMemory(device, result.memory);
             if (result.memory != VK_NULL_HANDLE) vkFreeMemory(device, result.memory, nullptr);
@@ -274,6 +286,11 @@ struct VulkanBackend::Impl {
     }
 
     void destroy_buffer(Buffer& buffer) noexcept {
+        if (buffer.device_local) {
+            const auto allocation_size = static_cast<std::size_t>(buffer.allocation_size);
+            current_device_local_bytes = allocation_size <= current_device_local_bytes
+                ? current_device_local_bytes - allocation_size : 0;
+        }
         if (device != VK_NULL_HANDLE && buffer.mapped && buffer.memory != VK_NULL_HANDLE)
             vkUnmapMemory(device, buffer.memory);
         if (device != VK_NULL_HANDLE && buffer.handle != VK_NULL_HANDLE)
@@ -753,6 +770,7 @@ const std::string& VulkanBackend::device_name() const noexcept { return impl_->n
 std::size_t VulkanBackend::device_local_memory_bytes() const noexcept { return impl_->local_memory; }
 std::size_t VulkanBackend::weight_cache_budget_bytes() const noexcept { return impl_->effective_weight_budget; }
 std::size_t VulkanBackend::cached_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
+std::size_t VulkanBackend::peak_device_local_allocation_bytes() const noexcept { return impl_->peak_device_local_bytes; }
 
 std::optional<std::vector<float>> VulkanBackend::try_matvec(const TensorInfo& tensor,
                                                             std::span<const std::byte> weights,

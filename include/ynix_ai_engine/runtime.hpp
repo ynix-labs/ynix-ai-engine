@@ -79,6 +79,9 @@ public:
     std::vector<float> evaluate_prompt(const std::vector<ChatMessage>& messages);
     std::vector<float> evaluate_raw_prompt(std::string_view prompt,
                                           std::span<const std::uint32_t> suffix_token_ids = {});
+    bool vulkan_available() const noexcept { return static_cast<bool>(vulkan_); }
+    std::size_t gpu_cached_weight_bytes() const noexcept;
+    std::size_t gpu_peak_device_local_allocation_bytes() const noexcept;
     GenerationResult generate(const std::vector<ChatMessage>& messages,
                               const GenerationOptions& options = {},
                               const std::function<void(std::string_view)>& on_token = {});

@@ -329,6 +329,9 @@ void test_vulkan_quantized_matvec() {
     require(chunked_result->size() == chunked_rows, "Vulkan chunked GEMV returned wrong output width");
     near((*chunked_result)[0], 0.0f, 1e-6f, "first Vulkan chunk produced nonzero output for zero weights");
     near(chunked_result->back(), 0.0f, 1e-6f, "last Vulkan chunk produced nonzero output for zero weights");
+    require(backend->cached_weight_bytes() > 0, "Vulkan allocation metrics did not track resident weights");
+    require(backend->peak_device_local_allocation_bytes() >= backend->cached_weight_bytes(),
+            "Vulkan peak allocation metric is smaller than its resident weight allocations");
 
     ynix_ai_engine::VulkanBackend constrained_backend(1);
     const std::vector<std::byte> fallback_weights(rows * blocks_per_row * 144, std::byte{0});

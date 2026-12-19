@@ -287,6 +287,14 @@ QwenRuntime::QwenRuntime(const std::filesystem::path& model_path, std::size_t co
     catch (...) { vulkan_.reset(); }
 }
 
+std::size_t QwenRuntime::gpu_cached_weight_bytes() const noexcept {
+    return vulkan_ ? vulkan_->cached_weight_bytes() : 0;
+}
+
+std::size_t QwenRuntime::gpu_peak_device_local_allocation_bytes() const noexcept {
+    return vulkan_ ? vulkan_->peak_device_local_allocation_bytes() : 0;
+}
+
 const TensorInfo& QwenRuntime::tensor(const std::string& name) const {
     const auto found = tensors_.find(name);
     if (found == tensors_.end()) throw std::runtime_error("tensor GGUF ausente: " + name);

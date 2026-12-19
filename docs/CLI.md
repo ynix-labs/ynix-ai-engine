@@ -31,6 +31,8 @@ $engine = '.\build\Ynix AI Engine.exe'
 
 `benchmark` recebe o modelo, o prompt, o limite de tokens e a quantidade de repetições. Mantém um runtime carregado, usa amostragem greedy e interrompe com erro se os IDs variarem entre repetições. O limite de repetições é 100.
 
+Ao final, `benchmark` também informa o pico de working set e de memória privada do processo, o peso residente no cache Vulkan e o pico das alocações device-local feitas pelo engine. A métrica Vulkan conta as alocações `VkDeviceMemory` da própria engine e não inclui outros processos nem mostra a ocupação total da placa.
+
 Para limitar o cache de pesos Vulkan e exercitar mais o caminho CPU:
 
 ```powershell

@@ -16,10 +16,12 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 #include <windows.h>
+#include <psapi.h>
 
 namespace {
 
@@ -64,6 +66,15 @@ std::size_t gpu_memory_limit_bytes(int argc, char** argv, int first_option) {
         return static_cast<std::size_t>(mib * bytes_per_mib);
     }
     return 0;
+}
+
+std::optional<PROCESS_MEMORY_COUNTERS_EX> process_memory_counters() {
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof(counters);
+    if (!GetProcessMemoryInfo(GetCurrentProcess(),
+            reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)))
+        return std::nullopt;
+    return counters;
 }
 
 bool has_option(int argc, char** argv, const std::string_view option) {
@@ -284,6 +295,24 @@ int run(int argc, char** argv) {
             std::cout << "Steady mean (excluding first warm-up run when available): prompt "
                       << mean_prefill << " tokens/s; decode " << mean_decode << " tokens/s\n"
                       << "Greedy token IDs repeated identically across all runs (" << expected_ids.size() << " tokens).\n";
+            constexpr double mebibyte = 1024.0 * 1024.0;
+            if (const auto memory = process_memory_counters()) {
+                std::cout << "Peak process working set: " << std::fixed << std::setprecision(1)
+                          << static_cast<double>(memory->PeakWorkingSetSize) / mebibyte << " MiB\n"
+                          << "Peak private commit: " << static_cast<double>(memory->PrivateUsage) / mebibyte
+                          << " MiB\n";
+            } else {
+                std::cout << "Process memory counters unavailable.\n";
+            }
+            if (runtime.vulkan_available()) {
+                std::cout << "Vulkan cached weight allocations: "
+                          << static_cast<double>(runtime.gpu_cached_weight_bytes()) / mebibyte << " MiB\n"
+                          << "Vulkan peak device-local allocations: "
+                          << static_cast<double>(runtime.gpu_peak_device_local_allocation_bytes()) / mebibyte
+                          << " MiB (engine allocations only; excludes other GPU processes)\n";
+            } else {
+                std::cout << "Vulkan device-local allocation metrics unavailable (backend not initialized).\n";
+            }
         } catch (const std::exception& error) {
             std::cerr << "Erro: " << error.what() << '\n';
             return 1;

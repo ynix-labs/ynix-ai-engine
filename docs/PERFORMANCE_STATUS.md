@@ -27,7 +27,18 @@ O comando `Ynix AI Engine.exe benchmark` mantém uma instância do runtime e do 
 
 Os mesmos arquivos GGUF foram executados na mesma RX 580 pela CLI local do `llama.cpp` (`-n 8 --temp 0 -st -dev Vulkan0 -ngl all --no-warmup --perf`). A referência informou 20,8 tokens/s para Qwen3 e 24,4 tokens/s para Qwen2.5. Portanto, o decode do Ynix está cerca de 3,6 e 3,5 vezes mais lento, respectivamente. São benchmarks curtos de verificação na GPU, não uma suíte completa; a formatação dos prompts varia entre as CLIs, então as taxas de prefill não são diretamente comparáveis. As repetições do Ynix mantiveram os mesmos IDs greedy e registraram zero fallback de GEMV para CPU, confirmando o uso do backend Vulkan. O comando `benchmark` exclui a construção do modelo dos tempos por execução e desconsidera a primeira execução ao calcular a média sustentada.
 
-A diferença de desempenho ainda é um alvo importante de otimização. O runtime continua cruzando a fronteira entre CPU e GPU após cada projeção dependente e usa GEMV no prefill do prompt; ainda não há kernels fundidos para camadas completas do Transformer nem prefill em lote. O pico de RAM/VRAM, contextos maiores e comparações controladas com mais execuções também precisam ser medidos.
+A diferença de desempenho ainda é um alvo importante de otimização. O runtime continua cruzando a fronteira entre CPU e GPU após cada projeção dependente e usa GEMV no prefill do prompt; ainda não há kernels fundidos para camadas completas do Transformer nem prefill em lote. O benchmark já registra working set, commit e alocações device-local do engine nos dois modelos-alvo; contextos maiores, pressão/fallback de VRAM e comparações controladas com mais execuções ainda precisam ser medidos.
+
+### Pico de memória no benchmark — 19/12/2026
+
+O comando `benchmark` agora informa o pico de working set do processo, o pico de memória privada comprometida e o pico de alocações device-local feitas pelo próprio backend Vulkan. Os valores vêm das contagens de memória do Windows e dos tamanhos reais de `VkDeviceMemory` alocados pelo backend, respectivamente.
+
+| Modelo | Working set máximo | Commit privado máximo | Pesos Vulkan residentes | Pico de alocações device-local do engine |
+|---|---:|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | 2.469,9 MiB | 2.514,9 MiB | 2.375,2 MiB | 2.375,2 MiB |
+| Qwen2.5 Coder 3B Q4_K_M | 1.925,9 MiB | 1.978,9 MiB | 1.833,9 MiB | 1.834,0 MiB |
+
+Medições feitas na RX 580 pelo benchmark Release, prompt `Oi`, limite de 16 tokens, três execuções no mesmo processo; a geração encerrou por EOS após 9 IDs no Qwen3 e 11 no Qwen2.5. O pico do working set e do commit é do processo inteiro desde a carga do modelo. O contador Vulkan soma somente alocações device-local feitas por esta instância do engine; não mede uso de outros processos nem toda a ocupação reportada pelo driver. Portanto estes números servem como pico de memória do Ynix, não como leitura da VRAM total disponível/ocupada na placa. Contextos maiores, falta de VRAM e outros modelos ainda precisam ser medidos.
 
 ### Rechecagem na RX 580 — 19/12/2026
 

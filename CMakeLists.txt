@@ -25,7 +25,7 @@ target_include_directories(ynix_ai_engine_core PUBLIC include PRIVATE
 target_link_libraries(ynix_ai_engine_core PUBLIC Threads::Threads)
 
 add_executable(ynix_ai_engine src/main.cpp)
-target_link_libraries(ynix_ai_engine PRIVATE ynix_ai_engine_core)
+target_link_libraries(ynix_ai_engine PRIVATE ynix_ai_engine_core Psapi)
 set_target_properties(ynix_ai_engine PROPERTIES OUTPUT_NAME "Ynix AI Engine")
 
 add_executable(ynix_ai_engine_server src/server_main.cpp)

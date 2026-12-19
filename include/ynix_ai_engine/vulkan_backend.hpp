@@ -28,6 +28,7 @@ public:
     std::size_t device_local_memory_bytes() const noexcept;
     std::size_t weight_cache_budget_bytes() const noexcept;
     std::size_t cached_weight_bytes() const noexcept;
+    std::size_t peak_device_local_allocation_bytes() const noexcept;
 
     // Returns no value for unsupported tensor types or an allocation failure;
     // callers can then use the CPU implementation.
