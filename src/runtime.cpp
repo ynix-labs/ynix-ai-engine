@@ -42,7 +42,8 @@ std::string sanitize_utf8_prefix(std::string_view bytes, bool final, std::size_t
         if (width == 0) { output += replacement; ++cursor; continue; }
         if (cursor + width > bytes.size()) {
             if (!final) break;
-            output += replacement;
+            // A token limit or end-of-stream can split a valid multibyte
+            // character. Do not expose a replacement glyph for that tail.
             cursor = bytes.size();
             break;
         }
@@ -374,8 +375,10 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
             logits = forward_token(next, prompt_ids.size() + generated);
     }
     std::size_t consumed = 0;
-    if (on_token && !pending_utf8.empty())
-        on_token(sanitize_utf8_prefix(pending_utf8, true, consumed));
+    if (on_token && !pending_utf8.empty()) {
+        const auto final_piece = sanitize_utf8_prefix(pending_utf8, true, consumed);
+        if (!final_piece.empty()) on_token(final_piece);
+    }
     std::size_t all_consumed = 0;
     result.text = sanitize_utf8_prefix(result.text, true, all_consumed);
     return result;

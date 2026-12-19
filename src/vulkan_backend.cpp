@@ -345,6 +345,8 @@ struct VulkanBackend::Impl {
             const VkDeviceSize alignment = std::max<VkDeviceSize>(1, properties.limits.minStorageBufferOffsetAlignment);
             const auto period = static_cast<std::size_t>(alignment / std::gcd<VkDeviceSize>(alignment, row_bytes));
             std::size_t rows_per_dispatch = static_cast<std::size_t>(max_range / row_bytes);
+            rows_per_dispatch = std::min<std::size_t>(rows_per_dispatch,
+                properties.limits.maxComputeWorkGroupCount[0]);
             rows_per_dispatch -= rows_per_dispatch % period;
             if (rows_per_dispatch == 0) return std::nullopt;
 
@@ -383,7 +385,7 @@ struct VulkanBackend::Impl {
                     static_cast<std::uint32_t>(tensor.type), static_cast<std::uint32_t>(base_row)};
                 vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                                    0, sizeof(parameters), parameters.data());
-                vkCmdDispatch(command_buffer, static_cast<std::uint32_t>((count + 63) / 64), 1, 1);
+                vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(count), 1, 1);
                 VkBufferMemoryBarrier output_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
                 output_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
                 output_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;

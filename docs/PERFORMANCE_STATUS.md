@@ -12,4 +12,15 @@ Request: `/v1/chat/completions`, greedy sampling, 8 output tokens, streaming ena
 | Time from first token to completion after the change | 13.08 s |
 | Approximate decode rate after the change | 0.61 tokens/s |
 
-The stream delivered chunks as tokens were generated and ended with `finish_reason: length` and `[DONE]`. Replacing `vkQueueWaitIdle` with a fence improved this sample's time to first token by about 16%; decode throughput remained effectively unchanged. This is a smoke measurement from one short request, not a benchmark suite. Prompt prefill and decode throughput still need major optimization before the engine is competitive with mature runtimes.
+The stream delivered chunks as tokens were generated and ended with `finish_reason: length` and `[DONE]`. Replacing `vkQueueWaitIdle` with a fence improved this sample's time to first token by about 16%; decode throughput remained effectively unchanged.
+
+## Parallel Vulkan GEMV smoke check
+
+On 2026-12-19, the Q4_K/Q6_K shader was changed from one serial invocation per output row to a 256-lane workgroup reduction per row. The CPU and Vulkan fixture test passed on the RX 580 after rebuilding the embedded SPIR-V. I then generated eight greedy tokens for `Oi` with each GGUF using the CLI:
+
+| Model | First run | Repeat run | First four IDs |
+| --- | ---: | ---: | --- |
+| Huihui Qwen3 4B | 15.55 s | 7.20 s | `81096 0 26525 232` |
+| Qwen2.5 Coder 3B | 15.92 s | 9.43 s | `42719 1953 0 45674` |
+
+These wall times include CLI startup, GGUF mapping, prompt prefill, and token generation. The faster repeat also benefits from driver-side pipeline caching. They are smoke checks, not controlled throughput benchmarks, and cannot be directly compared with the earlier HTTP measurement. Both models were rerun after the UTF-8 fix; their output no longer ends with a replacement glyph when the token limit splits a character, because the incomplete final byte sequence is dropped. Neither model is yet competitive with mature runtimes: decode throughput, controlled prefill/decode benchmarks, memory peaks, and longer outputs remain to be measured and optimized.

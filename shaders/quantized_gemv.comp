@@ -1,6 +1,8 @@
 #version 450
 
-layout(local_size_x = 64) in;
+// One workgroup cooperates on each output row. Each lane decodes a strided
+// subset of the quantized row, then reduces partial sums in shared memory.
+layout(local_size_x = 256) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer WeightBuffer { uint weights[]; };
 layout(set = 0, binding = 1, std430) readonly buffer InputBuffer { float input_values[]; };
@@ -12,6 +14,8 @@ layout(push_constant) uniform Parameters {
     uint quant_type;
     uint output_row_base;
 } parameters;
+
+shared float partial_sums[256];
 
 uint load_byte(uint offset) {
     return (weights[offset >> 2] >> ((offset & 3u) * 8u)) & 0xffu;
@@ -66,14 +70,14 @@ float q6_value(uint block, uint index) {
 }
 
 void main() {
-    uint local_row = gl_GlobalInvocationID.x;
+    uint local_row = gl_WorkGroupID.x;
     if (local_row >= parameters.row_count) return;
 
     uint row_bytes = (parameters.input_width / 256u) *
                      (parameters.quant_type == 12u ? 144u : 210u);
     uint row_offset = local_row * row_bytes;
     float sum = 0.0;
-    for (uint i = 0u; i < parameters.input_width; ++i) {
+    for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
         uint block_offset = row_offset + (i >> 8u) *
                             (parameters.quant_type == 12u ? 144u : 210u);
         float weight = parameters.quant_type == 12u
@@ -81,5 +85,14 @@ void main() {
                      : q6_value(block_offset, i & 255u);
         sum += weight * input_values[i];
     }
-    output_values[parameters.output_row_base + local_row] = sum;
+
+    partial_sums[gl_LocalInvocationID.x] = sum;
+    barrier();
+    for (uint stride = gl_WorkGroupSize.x / 2u; stride > 0u; stride >>= 1u) {
+        if (gl_LocalInvocationID.x < stride)
+            partial_sums[gl_LocalInvocationID.x] += partial_sums[gl_LocalInvocationID.x + stride];
+        barrier();
+    }
+    if (gl_LocalInvocationID.x == 0u)
+        output_values[parameters.output_row_base + local_row] = partial_sums[0];
 }
