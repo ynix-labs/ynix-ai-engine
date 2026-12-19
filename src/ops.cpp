@@ -61,6 +61,18 @@ CpuKvCache::CpuKvCache(std::size_t layer_count, std::size_t max_context,
         throw std::invalid_argument("GQA exige que query_heads seja multiplo de kv_heads");
     if (kv_heads > std::numeric_limits<std::size_t>::max() / head_dimension)
         throw std::invalid_argument("dimensao KV excede limite");
+    // Reserve only an initial decode window. Reserving max_context for every
+    // layer would eagerly commit several GiB on typical models.
+    constexpr std::size_t initial_context_window = 64;
+    const auto initial_tokens = std::min(max_context, initial_context_window);
+    const auto kv_width = kv_heads_ * head_dimension_;
+    if (initial_tokens > std::numeric_limits<std::size_t>::max() / kv_width)
+        throw std::invalid_argument("janela inicial do KV cache excede limite");
+    for (auto& layer : layers_) {
+        layer.keys.reserve(initial_tokens * kv_width);
+        layer.values.reserve(initial_tokens * kv_width);
+    }
+    scores_.reserve(max_context_);
 }
 
 void CpuKvCache::append_and_attend(std::size_t layer_index, std::size_t position,
@@ -83,7 +95,7 @@ void CpuKvCache::append_and_attend(std::size_t layer_index, std::size_t position
 
     const float scale = 1.0f / std::sqrt(static_cast<float>(head_dimension_));
     const std::size_t heads_per_kv = query_heads_ / kv_heads_;
-    std::vector<float> scores(position + 1);
+    scores_.resize(position + 1);
     for (std::size_t head = 0; head < query_heads_; ++head) {
         const auto kv_head = head / heads_per_kv;
         const auto q_offset = head * head_dimension_;
@@ -93,15 +105,15 @@ void CpuKvCache::append_and_attend(std::size_t layer_index, std::size_t position
             float dot = 0.0f;
             for (std::size_t i = 0; i < head_dimension_; ++i)
                 dot += query[q_offset + i] * layer.keys[token_offset + i];
-            scores[token] = dot * scale;
+            scores_[token] = dot * scale;
         }
-        cpu_softmax(scores);
+        cpu_softmax(scores_);
         std::fill(output.begin() + static_cast<std::ptrdiff_t>(q_offset),
                   output.begin() + static_cast<std::ptrdiff_t>(q_offset + head_dimension_), 0.0f);
         for (std::size_t token = 0; token <= position; ++token) {
             const auto token_offset = token * kv_width + kv_offset;
             for (std::size_t i = 0; i < head_dimension_; ++i)
-                output[q_offset + i] += scores[token] * layer.values[token_offset + i];
+                output[q_offset + i] += scores_[token] * layer.values[token_offset + i];
         }
     }
 }

@@ -40,6 +40,12 @@ Benchmark repetido no build atual, com o comando `benchmark`, prompt `Oi`, limit
 
 Esta rechecagem não demonstra ganho frente à medição anterior (5,71 e 6,99 tokens/s de decode). A variação reforça que oito tokens são uma amostra curta; a próxima otimização precisa reduzir as esperas CPU/GPU entre as projeções dependentes e deve ser avaliada com mais tokens e repetições antes de alegar aceleração.
 
+### KV cache da CPU e scratch da atenção — 19/12/2026
+
+O `CpuKvCache` agora reserva inicialmente até 64 tokens por camada e reutiliza um único vetor de scores entre cabeças, camadas e passos. Isso elimina as realocações iniciais dos vetores K/V durante a primeira janela e a alocação de scores a cada chamada de atenção; contextos maiores continuam crescendo sob demanda. A reserva inicial do Qwen3 4B fica em aproximadamente 18,9 MiB para K/V, sem alocar a capacidade máxima do contexto antecipadamente.
+
+Build Release e `ctest` passaram. No benchmark de três rodadas com limite de 32 tokens e prompt `Oi`, o Qwen3 encerrou após 9 IDs por EOS, com decode aquecido de 5,24 tokens/s; o Qwen2.5 encerrou após 11 IDs, com 6,85 tokens/s. Os IDs greedy foram repetíveis e houve zero fallback de GEMV para CPU. Como essa mudança afeta alocações/scratch da CPU e o fluxo medido executa as projeções na GPU, os números não demonstram ganho de velocidade; a melhoria confirmada aqui é reduzir alocações no caminho de atenção da CPU. Ainda falta medir cenários de fallback CPU e contextos longos.
+
 ### Varredura do tamanho do grupo Vulkan
 
 Em cinco execuções por configuração (a primeira excluída da média), comparei `local_size_x` 64, 128 e 256 no mesmo shader GEMV e na RX 580. O teste `ctest` passou nas três configurações. A versão de 128 lanes apresentou a maior média nos dois modelos e foi mantida como padrão; as diferenças são pequenas e não conclusivas, portanto não devem ser tratadas como um ganho confirmado.

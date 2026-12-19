@@ -34,6 +34,7 @@ private:
     std::size_t kv_heads_;
     std::size_t head_dimension_;
     std::vector<Layer> layers_;
+    std::vector<float> scores_;
 };
 
 } // namespace ynix_ai_engine
