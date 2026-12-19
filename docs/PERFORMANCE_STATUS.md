@@ -72,6 +72,17 @@ Reduzi artificialmente o limite do cache Vulkan e executei três rodadas por mod
 
 No Qwen3, o modo híbrido gerou `81096 0 26525 232 45674 39486 30 26525 232`; no Qwen2.5, `42719 1953 0 45674 1133 704 86059 277 24709 73158 30`. Cada sequência foi reproduzida nas três rodadas e terminou por EOS. O uso device-local do engine ficou abaixo do teto configurado. Esse teste confirma o fallback com cache limitado, mas não reproduz contenção causada por outros processos da GPU nem pressão de KV cache em contexto longo.
 
+### Pressão concorrente entre runtimes — 19/12/2026
+
+Para testar o orçamento dinâmico do driver, mantive três servidores Ynix com pesos residentes (dois Qwen3 4B e um Qwen2.5 Coder 3B) e iniciei benchmarks dos dois modelos-alvo em paralelo, sem limite manual de cache. Durante a disputa, `vulkan-info` reportou orçamento device-local de 1.509,8 MiB e disponibilidade de 1.507,5 MiB; depois de encerrar os processos de teste, o orçamento voltou a 7.367,8 MiB. Ambos os benchmarks concluíram sem erro e repetiram os IDs greedy até EOS.
+
+| Modelo | Cache Vulkan do processo | Lotes Vulkan | MLPs fundidos | GEMVs isolados | Fallbacks CPU | Decode observado sob disputa |
+|---|---:|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B | 1.551,0 MiB | 990 | 486 | 504 | 1.080 | 2,81 tokens/s |
+| Qwen2.5 Coder 3B | 1.506,9 MiB | 2.870 | 1.394 | 1.476 | 287 | 5,12 tokens/s |
+
+As sequências foram `81096 0 26525 232 45674 39486 30 26525 232` e `42719 1953 0 45674 1133 704 86059 277 24709 73158 30`, respectivamente. Os contadores confirmam que cada processo combinou trabalho Vulkan e CPU durante a concorrência. As alocações da tabela são apenas as feitas por cada instância do engine; as taxas não são comparáveis aos benchmarks isolados. Depois do teste, os três servidores foram encerrados e nenhum processo servidor permaneceu ativo. `ctest` passou.
+
 ### Pico de memória no benchmark — 19/12/2026
 
 O comando `benchmark` agora informa o pico de working set do processo, o pico de memória privada comprometida e o pico de alocações device-local feitas pelo próprio backend Vulkan. Os valores vêm das contagens de memória do Windows e dos tamanhos reais de `VkDeviceMemory` alocados pelo backend, respectivamente.
