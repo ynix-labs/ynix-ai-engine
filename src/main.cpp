@@ -104,9 +104,16 @@ int run(int argc, char** argv) {
     if (argc >= 2 && std::string(argv[1]) == "vulkan-info") {
         try {
             ynix_ai_engine::VulkanBackend backend;
-            const auto memory_gib = static_cast<double>(backend.device_local_memory_bytes()) / (1024.0 * 1024.0 * 1024.0);
+            constexpr double mebibyte = 1024.0 * 1024.0;
             std::cout << "Vulkan compute device: " << backend.device_name() << "\n"
-                      << "Device-local memory heaps: " << std::fixed << std::setprecision(2) << memory_gib << " GiB\n";
+                      << "Device-local heap size: " << std::fixed << std::setprecision(1)
+                      << static_cast<double>(backend.device_local_memory_bytes()) / mebibyte << " MiB\n"
+                      << "VK_EXT_memory_budget: "
+                      << (backend.memory_budget_extension_supported() ? "supported" : "unavailable") << '\n'
+                      << "Device-local budget: " << static_cast<double>(backend.device_local_memory_budget_bytes()) / mebibyte << " MiB\n"
+                      << "Device-local usage: " << static_cast<double>(backend.device_local_memory_usage_bytes()) / mebibyte << " MiB\n"
+                      << "Device-local available: " << static_cast<double>(backend.available_device_local_memory_bytes()) / mebibyte << " MiB\n"
+                      << "Effective weight-cache limit: " << static_cast<double>(backend.weight_cache_budget_bytes()) / mebibyte << " MiB\n";
             return 0;
         } catch (const std::exception& error) {
             std::cerr << "Vulkan indisponivel: " << error.what() << '\n';

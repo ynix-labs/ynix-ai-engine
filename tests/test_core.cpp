@@ -222,6 +222,10 @@ void test_vulkan_quantized_matvec() {
         std::cout << "Vulkan GEMV test skipped: " << error.what() << '\n';
         return;
     }
+    require(backend->available_device_local_memory_bytes() <= backend->device_local_memory_budget_bytes(),
+            "Vulkan available memory exceeds reported budget");
+    require(backend->weight_cache_budget_bytes() <= backend->available_device_local_memory_bytes(),
+            "Vulkan weight cache exceeds currently available local memory");
     constexpr std::size_t width = 512;
     constexpr std::size_t rows = 4;
     constexpr std::size_t blocks_per_row = width / 256;

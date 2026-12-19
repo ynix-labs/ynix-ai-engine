@@ -58,7 +58,7 @@ O limite se aplica ao cache de pesos Vulkan, não aos buffers temporários. Cons
 & $engine diagnostics
 ```
 
-`vulkan-info` mostra o dispositivo Vulkan selecionado e a memória local reportada. `diagnostics` mostra a quantidade de workers da CPU e se o backend Vulkan foi inicializado.
+`vulkan-info` mostra o dispositivo Vulkan selecionado, tamanho do heap local, orçamento, uso e disponibilidade reportados por `VK_EXT_memory_budget` quando suportado, além do limite efetivo do cache de pesos. Sem a extensão, usa o tamanho do heap como fallback e informa que o orçamento dinâmico não está disponível. `diagnostics` mostra a quantidade de workers da CPU e se o backend Vulkan foi inicializado.
 
 ## Navegação
 

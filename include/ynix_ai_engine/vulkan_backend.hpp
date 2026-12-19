@@ -18,7 +18,7 @@ struct VulkanMatVecRequest {
 
 class VulkanBackend {
 public:
-    // A zero budget selects 75% of the reported device-local heap for cached weights.
+    // A zero budget selects 75% of currently available device-local budget for cached weights.
     explicit VulkanBackend(std::size_t weight_cache_budget_bytes = 0);
     ~VulkanBackend();
     VulkanBackend(const VulkanBackend&) = delete;
@@ -26,6 +26,10 @@ public:
 
     const std::string& device_name() const noexcept;
     std::size_t device_local_memory_bytes() const noexcept;
+    std::size_t device_local_memory_budget_bytes() const noexcept;
+    std::size_t device_local_memory_usage_bytes() const noexcept;
+    std::size_t available_device_local_memory_bytes() const noexcept;
+    bool memory_budget_extension_supported() const noexcept;
     std::size_t weight_cache_budget_bytes() const noexcept;
     std::size_t cached_weight_bytes() const noexcept;
     std::size_t peak_device_local_allocation_bytes() const noexcept;

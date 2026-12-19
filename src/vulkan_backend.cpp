@@ -52,6 +52,10 @@ struct VulkanBackend::Impl {
     VkPhysicalDeviceMemoryProperties memory_properties{};
     std::string name;
     std::size_t local_memory{};
+    std::size_t local_memory_budget{};
+    std::size_t local_memory_usage{};
+    std::size_t available_local_memory{};
+    bool memory_budget_supported{};
     std::size_t configured_weight_budget{};
     std::size_t effective_weight_budget{};
     std::size_t resident_weight_bytes{};
@@ -68,6 +72,49 @@ struct VulkanBackend::Impl {
     explicit Impl(std::size_t weight_budget) : configured_weight_budget(weight_budget) {
         try { initialize(); }
         catch (...) { cleanup(); throw; }
+    }
+
+    bool supports_memory_budget(VkPhysicalDevice candidate) const {
+        std::uint32_t count = 0;
+        check_vk(vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, nullptr),
+                 "vkEnumerateDeviceExtensionProperties");
+        std::vector<VkExtensionProperties> extensions(count);
+        check_vk(vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, extensions.data()),
+                 "vkEnumerateDeviceExtensionProperties");
+        return std::any_of(extensions.begin(), extensions.end(), [](const auto& extension) {
+            return std::strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
+        });
+    }
+
+    void refresh_memory_budget() {
+        local_memory = 0;
+        local_memory_budget = 0;
+        local_memory_usage = 0;
+        VkPhysicalDeviceMemoryProperties queried_properties{};
+        if (memory_budget_supported && vkGetPhysicalDeviceMemoryProperties2) {
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+            VkPhysicalDeviceMemoryProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+            properties2.pNext = &budget;
+            vkGetPhysicalDeviceMemoryProperties2(physical_device, &properties2);
+            queried_properties = properties2.memoryProperties;
+            for (std::uint32_t i = 0; i < queried_properties.memoryHeapCount; ++i) {
+                if ((queried_properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0) continue;
+                local_memory += static_cast<std::size_t>(queried_properties.memoryHeaps[i].size);
+                local_memory_budget += static_cast<std::size_t>(budget.heapBudget[i]);
+                local_memory_usage += static_cast<std::size_t>(budget.heapUsage[i]);
+            }
+        } else {
+            vkGetPhysicalDeviceMemoryProperties(physical_device, &queried_properties);
+            memory_budget_supported = false;
+            for (std::uint32_t i = 0; i < queried_properties.memoryHeapCount; ++i) {
+                if ((queried_properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0) continue;
+                local_memory += static_cast<std::size_t>(queried_properties.memoryHeaps[i].size);
+            }
+            local_memory_budget = local_memory;
+        }
+        memory_properties = queried_properties;
+        available_local_memory = local_memory_budget > local_memory_usage
+            ? local_memory_budget - local_memory_usage : 0;
     }
 
     void initialize() {
@@ -106,18 +153,12 @@ struct VulkanBackend::Impl {
                 physical_device = candidate;
                 queue_family = family;
                 properties = candidate_properties;
+                memory_budget_supported = supports_memory_budget(candidate);
             }
         }
         if (physical_device == VK_NULL_HANDLE) throw std::runtime_error("Vulkan nao encontrou fila compute");
         name = properties.deviceName;
         vkGetPhysicalDeviceMemoryProperties(physical_device, &memory_properties);
-        for (std::uint32_t i = 0; i < memory_properties.memoryHeapCount; ++i) {
-            if ((memory_properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0)
-                local_memory += static_cast<std::size_t>(memory_properties.memoryHeaps[i].size);
-        }
-        effective_weight_budget = configured_weight_budget != 0
-            ? configured_weight_budget
-            : local_memory - local_memory / 4;
 
         const float priority = 1.0f;
         VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -127,8 +168,17 @@ struct VulkanBackend::Impl {
         VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         device_info.queueCreateInfoCount = 1;
         device_info.pQueueCreateInfos = &queue_info;
+        const char* enabled_extensions[] = {VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
+        if (memory_budget_supported) {
+            device_info.enabledExtensionCount = 1;
+            device_info.ppEnabledExtensionNames = enabled_extensions;
+        }
         check_vk(vkCreateDevice(physical_device, &device_info, nullptr, &device), "vkCreateDevice");
         volkLoadDevice(device);
+        refresh_memory_budget();
+        const auto safe_available = available_local_memory - available_local_memory / 4;
+        effective_weight_budget = configured_weight_budget != 0
+            ? std::min(configured_weight_budget, safe_available) : safe_available;
         vkGetDeviceQueue(device, queue_family, 0, &queue);
         VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         check_vk(vkCreateFence(device, &fence_info, nullptr, &submit_fence), "vkCreateFence");
@@ -334,6 +384,14 @@ struct VulkanBackend::Impl {
     Buffer& ensure_weights(const std::byte* key, std::span<const std::byte> bytes) {
         if (const auto found = weight_buffers.find(key); found != weight_buffers.end()) return found->second;
         if (rejected_weights.contains(key)) throw std::runtime_error("tensor ja marcado para fallback CPU");
+        if (memory_budget_supported) {
+            refresh_memory_budget();
+            const auto safe_available = available_local_memory - available_local_memory / 4;
+            if (bytes.size() > safe_available) {
+                rejected_weights.emplace(key, true);
+                throw std::runtime_error("orcamento Vulkan disponivel insuficiente para novo tensor");
+            }
+        }
         if (bytes.size() > effective_weight_budget - std::min(effective_weight_budget, resident_weight_bytes)) {
             rejected_weights.emplace(key, true);
             throw std::runtime_error("limite de cache de pesos Vulkan atingido");
@@ -768,6 +826,10 @@ VulkanBackend::VulkanBackend(std::size_t weight_cache_budget_bytes)
 VulkanBackend::~VulkanBackend() = default;
 const std::string& VulkanBackend::device_name() const noexcept { return impl_->name; }
 std::size_t VulkanBackend::device_local_memory_bytes() const noexcept { return impl_->local_memory; }
+std::size_t VulkanBackend::device_local_memory_budget_bytes() const noexcept { return impl_->local_memory_budget; }
+std::size_t VulkanBackend::device_local_memory_usage_bytes() const noexcept { return impl_->local_memory_usage; }
+std::size_t VulkanBackend::available_device_local_memory_bytes() const noexcept { return impl_->available_local_memory; }
+bool VulkanBackend::memory_budget_extension_supported() const noexcept { return impl_->memory_budget_supported; }
 std::size_t VulkanBackend::weight_cache_budget_bytes() const noexcept { return impl_->effective_weight_budget; }
 std::size_t VulkanBackend::cached_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
 std::size_t VulkanBackend::peak_device_local_allocation_bytes() const noexcept { return impl_->peak_device_local_bytes; }

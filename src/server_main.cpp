@@ -440,7 +440,7 @@ void send_response(SOCKET client, const HttpResponse& response) {
 void print_usage() {
     std::cout << "Ynix AI Engine Server\n"
               << "Uso: \"Ynix AI Engine Server\" --model <arquivo.gguf> [--host 127.0.0.1] [--port 8080] [--context 4096] [--gpu-memory-limit-mib <MiB>] [--api-key <chave>]\n"
-              << "O limite GPU padrao usa 75% da memoria local Vulkan reportada; o excedente usa CPU.\n";
+              << "O cache GPU padrao usa ate 75% do orcamento local disponivel; o excedente usa CPU.\n";
 }
 
 int server_main(int argc, wchar_t** argv) {
