@@ -137,6 +137,12 @@ Os 151.936 tokens foram comparados em cada linha; os IDs do prompt coincidiram a
 
 Para o Qwen3, comparei também a distribuição completa depois do prefixo de resposta comum `81096 0`. O top ID do Ynix foi `26525`, o da referência `232`; o RMSE das logprobs dos 151.936 tokens foi `4,0174332` e o maior erro absoluto foi `30,373392`. Repetir com cache Vulkan automático e limitado a `1 MiB` produziu o mesmo top ID e RMSE (`4,0174182` no modo automático), então a diferença não vem dessa configuração de cache. Ainda falta localizar a primeira camada/operação divergente.
 
+### Rechecagem por posição e backend — 19/12/2026
+
+Com o `llama-server` local em CPU e o mesmo prompt ChatML, comparei cada posição usando os IDs de continuação explícitos. A sequência fica igual no top 1 após o prompt (`81096`) e após o primeiro token (`0`); depois do prefixo comum `81096 0`, a primeira divergência é `26525` no Ynix contra `232` na referência. Após apenas `81096`, o RMSE das logprobs completas é `0,3728198` e ambos escolhem `0`. Após `81096 0`, o RMSE sobe para `4,0174214`, com os tops divergentes.
+
+Também repeti esse terceiro passo com o loader Vulkan deliberadamente apontado para um ICD inexistente. O comando `diagnostics` confirmou `Vulkan compute unavailable: vkCreateInstance failed with VkResult -9`; ainda assim, o top ID Ynix permaneceu `26525`, contra `232` na referência, e o RMSE foi `4,1231182`. Isso confirma que desativar Vulkan não resolve o caso e que a divergência permanece no caminho CPU. Os dois caminhos Ynix discordam numericamente entre si (comparação automática Vulkan versus ICD indisponível: RMSE de logits `0,209034`, erro absoluto máximo `0,873606`, top ID `26525` em ambos), portanto a precisão das operações CPU/GPU também merece investigação separada. O texto decodificado continua igual apesar dos IDs diferentes. A causa na primeira operação/camada divergente ainda não foi localizada.
+
 Exemplo de comparação reproduzível do Qwen3:
 
 ```powershell
