@@ -1,4 +1,5 @@
 #include "ynix_ai_engine/cpu.hpp"
+#include "ynix_ai_engine/model.hpp"
 #include "ynix_ai_engine/ops.hpp"
 #include "ynix_ai_engine/quant.hpp"
 #include "ynix_ai_engine/tokenizer.hpp"
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -622,10 +624,11 @@ void append_string(std::vector<std::byte>& out, const std::string& value) {
 }
 
 std::vector<std::byte> make_header(const std::string& architecture,
-                                   const std::vector<FixtureTensor>& tensors) {
+                                   const std::vector<FixtureTensor>& tensors,
+                                   std::uint32_t version = 3) {
     std::vector<std::byte> out;
     for (const char c : std::string("GGUF")) out.push_back(static_cast<std::byte>(c));
-    append_u32(out, 3);
+    append_u32(out, version);
     append_u64(out, tensors.size());
     append_u64(out, 16);
 
@@ -701,7 +704,8 @@ std::vector<FixtureTensor> make_qwen_fixture_tensors(bool qwen3) {
 
 class TemporaryModel {
 public:
-    explicit TemporaryModel(bool qwen3) {
+    explicit TemporaryModel(bool qwen3, bool corrupt_first_tensor_offset = false,
+                            std::uint32_t version = 3) {
         const std::string architecture = qwen3 ? "qwen3" : "qwen2";
         auto tensors = make_qwen_fixture_tensors(qwen3);
         std::vector<std::byte> blob;
@@ -711,9 +715,11 @@ public:
             tensor.offset = blob.size();
             blob.insert(blob.end(), tensor.data.begin(), tensor.data.end());
         }
-        auto header = make_header(architecture, tensors);
+        if (corrupt_first_tensor_offset)
+            tensors.front().offset = std::numeric_limits<std::uint64_t>::max();
+        auto header = make_header(architecture, tensors, version);
         const auto data_start = (header.size() + 31) & ~std::size_t{31};
-        header = make_header(architecture, tensors);
+        header = make_header(architecture, tensors, version);
         require(header.size() <= data_start, "GGUF fixture header unexpectedly changed size");
         path_ = std::filesystem::temp_directory_path() / (architecture + "_ynix_cpu_fixture.gguf");
         std::ofstream file(path_, std::ios::binary | std::ios::trunc);
@@ -728,6 +734,26 @@ public:
 private:
     std::filesystem::path path_;
 };
+
+void test_gguf_rejects_wrapped_tensor_offset() {
+    TemporaryModel fixture(false, true);
+    bool rejected = false;
+    try { ynix_ai_engine::MappedGguf model(fixture.path()); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "GGUF tensor offset overflow wrapped into the mapped file range");
+}
+
+void test_gguf_v2_mapping() {
+    TemporaryModel fixture(false, false, 2);
+    ynix_ai_engine::MappedGguf model(fixture.path());
+    require(model.info().version == 2, "GGUF v2 version was not retained");
+    require(model.info().tensors.size() == make_qwen_fixture_tensors(false).size(),
+            "GGUF v2 tensor table was not parsed");
+    model.validate_tensor_ranges();
+    for (const auto& tensor : model.info().tensors)
+        require(model.tensor_data(tensor).size() == ynix_ai_engine::tensor_byte_size(tensor),
+                "GGUF v2 mapped tensor span has an unexpected size");
+}
 
 void test_tiny_qwen_forward(bool qwen3) {
     TemporaryModel fixture(qwen3);
@@ -794,6 +820,8 @@ int main() {
         test_chat_template_default_system_message();
         test_tiny_qwen_forward(false);
         test_tiny_qwen_forward(true);
+        test_gguf_rejects_wrapped_tensor_offset();
+        test_gguf_v2_mapping();
         test_json_unicode_round_trip();
         std::cout << "All core tests passed.\n";
     } catch (const std::exception& error) {

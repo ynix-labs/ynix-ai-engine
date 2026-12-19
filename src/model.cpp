@@ -67,7 +67,17 @@ MappedGguf::MappedGguf(const std::filesystem::path& path) : info_(read_gguf(path
         throw_windows_error("nao foi possivel mapear modelo na memoria virtual");
     }
     mapped_data_ = static_cast<const std::byte*>(view);
-    validate_tensor_ranges();
+    try {
+        validate_tensor_ranges();
+    } catch (...) {
+        UnmapViewOfFile(mapped_data_);
+        mapped_data_ = nullptr;
+        CloseHandle(static_cast<HANDLE>(mapping_handle_));
+        mapping_handle_ = nullptr;
+        CloseHandle(static_cast<HANDLE>(file_handle_));
+        file_handle_ = nullptr;
+        throw;
+    }
 }
 
 MappedGguf::~MappedGguf() {
@@ -78,8 +88,11 @@ MappedGguf::~MappedGguf() {
 
 std::span<const std::byte> MappedGguf::tensor_data(const TensorInfo& tensor) const {
     const auto bytes = tensor_byte_size(tensor);
+    if (info_.data_offset > info_.file_size ||
+        tensor.relative_data_offset > info_.file_size - info_.data_offset)
+        throw std::runtime_error("tensor aponta para fora do arquivo GGUF: " + tensor.name);
     const auto absolute_offset = info_.data_offset + tensor.relative_data_offset;
-    if (absolute_offset > info_.file_size || bytes > info_.file_size - absolute_offset)
+    if (bytes > info_.file_size - absolute_offset || bytes > std::numeric_limits<std::size_t>::max())
         throw std::runtime_error("tensor aponta para fora do arquivo GGUF: " + tensor.name);
     return {mapped_data_ + absolute_offset, static_cast<std::size_t>(bytes)};
 }

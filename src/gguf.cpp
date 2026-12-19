@@ -116,6 +116,8 @@ MetadataValue read_value(std::istream& in, ValueType type) {
 std::uint64_t align_up(std::uint64_t value, std::uint64_t alignment) {
     if (alignment == 0 || (alignment & (alignment - 1)) != 0)
         throw std::runtime_error("alinhamento GGUF invalido");
+    if (value > std::numeric_limits<std::uint64_t>::max() - (alignment - 1))
+        throw std::runtime_error("alinhamento GGUF excede limite");
     return (value + alignment - 1) & ~(alignment - 1);
 }
 

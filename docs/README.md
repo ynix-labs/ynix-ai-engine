@@ -15,6 +15,7 @@ Esta página organiza os guias mantidos pelo projeto e mostra como eles se relac
 |---|---|
 | [Requisitos e compilação](REQUIREMENTS.md) | Sistema, compilador, Vulkan e passos de build. |
 | [CLI](CLI.md) | Inspeção de GGUF, geração, benchmark e análise de logits. |
+| [Formato GGUF e memória](GGUF_FORMAT.md) | Leitura v2/v3, mapeamento dos pesos e validação dos limites dos tensores. |
 | [API HTTP](API.md) | Endpoints, exemplos de solicitação e acesso pela rede. |
 | [Respostas em fluxo](STREAMING.md) | SSE nos endpoints de geração. |
 | [Modelos compartilhados](SHARED_MODELS.md) | Diretório comum de modelos e configurações por projeto. |
