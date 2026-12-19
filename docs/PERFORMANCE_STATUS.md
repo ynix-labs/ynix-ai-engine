@@ -242,25 +242,25 @@ As sequências greedy repetiram nos dois modelos e houve zero fallback CPU. O li
 #### Ordem técnica derivada das medições
 
 1. **Decode sem retorno à CPU entre projeções:** manter ativações intermediárias no dispositivo, encadear kernels com barreiras de memória dentro do command buffer e ler logits apenas ao final do forward. A redução deve ser medida em esperas por passo, além de tokens/s.
-2. **GEMM quantizado de verdade no prefill:** a implementação atual agrupa dispatches GEMV de tokens, mas ainda relê as linhas de peso por token. Implementar e validar GEMM tiled para `Q4_K`/`Q6_K`, reutilizando cada tile de peso entre vários tokens.
+2. **GEMM quantizado de verdade no prefill:** o kernel atual reutiliza cada peso entre até quatro tokens, mas ainda calcula uma linha de saída por grupo de trabalho. Implementar e validar tiling multidimensional para `Q4_K`/`Q6_K`, reaproveitando tiles de pesos e ativações em várias linhas e tokens.
 3. **KV cache e atenção causal Vulkan:** alocar K/V no dispositivo e executar RoPE, QK-Norm quando aplicável, softmax e soma ponderada em GPU, evitando cópias host↔device no caminho Q/K/V até O.
 4. **Fusão de operações auxiliares:** avaliar `residual + RMSNorm` e RoPE fundidos ou encadeados, preservando barreiras e comparações numéricas.
 
 Esses passos dependem uns dos outros: eliminar a espera após cada projeção requer que o próximo operador consuma os dados no dispositivo; mover apenas a fence sem essa residência não remove a transferência do resultado à CPU. A validação deve continuar comparando logits/IDs com a linha de base, e os quatro itens permanecem em andamento.
 
-### GEMV Vulkan em tiles de quatro tokens — validação inicial — 19/12/2026
+### GEMV Vulkan em tiles de quatro tokens — comparação A/B — 19/12/2026
 
 O shader do prefill agora calcula até quatro tokens por grupo de trabalho. Para cada linha da matriz, cada lane decodifica um peso quantizado e o reutiliza nas ativações dos quatro tokens. O último tile mascara tokens ausentes. Esse kernel tiled é o primeiro passo de reutilização de pesos; ainda não é um GEMM geral com tiling multidimensional de saída.
 
-Build Release e `ctest` passaram na RX 580. Os testes comparam os resultados tiled com GEMV individual para F16, F32, Q8_0, Q4_K, Q5_K, Q6_K e tipos escalares aceitos; o caso de cinco tokens cobre um tile cheio e uma cauda de um token. Nos dois modelos-alvo, benchmarks curtos repetiram a mesma resposta entre rodadas, usaram Vulkan sem fallback CPU e mantiveram estáveis os contadores de sincronização. No prompt longo reproduzível de 551 tokens de conteúdo, uma rodada com quatro tokens de saída levou 119,58 s no Qwen3 e 87,58 s no Qwen2.5 Coder, ante 131,13 s e 91,81 s da medição anterior: reduções observadas de 8,8% e 4,6%. São amostras únicas por modelo e precisam de repetição controlada antes de serem tratadas como ganhos estáveis.
+Build Release e `ctest` passaram na RX 580. Os testes comparam os resultados tiled com GEMV individual para F16, F32, Q8_0, Q4_K, Q5_K, Q6_K e tipos escalares aceitos; o caso de nove tokens cobre dois tiles cheios e uma cauda de um token. A comparação A/B do prompt de 551 tokens registrou melhora aquecida de 10,5% no Qwen3 e 6,0% no Qwen2.5, com IDs repetíveis dentro de cada revisão e sem fallback CPU. O decode não mudou de forma mensurável nessa amostra. A tabela detalhada e as limitações da ordem das execuções estão acima.
 
-Repeti duas vezes cada benchmark longo. A rodada fria inclui cópia dos pesos; a segunda usa os pesos já residentes:
+Comparei a revisão anterior ao tile (`3b86700`) com a revisão tiled atual (`fbad18c`) na mesma RX 580, com o mesmo build Release MinGW, prompt de 551 tokens, quatro tokens de saída e duas rodadas por modelo. Cada processo foi executado separadamente; a primeira rodada inclui cópia dos pesos e a segunda usa os pesos residentes:
 
-| Modelo | Prefill frio | Prefill aquecido | Esperas no prefill frio/aquecido | Decode aquecido | IDs repetidos | Fallback CPU |
-|---|---:|---:|---:|---:|---|---:|
-| Huihui Qwen3 4B Q4_K_M | 119,21 s | 108,28 s | 687/397 | 4,00 tokens/s | sim | 0 |
-| Qwen2.5 Coder 3B Q4_K_M | 87,88 s | 79,14 s | 683/397 | 6,87 tokens/s | sim | 0 |
+| Modelo | Prefill frio: antigo → tiled | Prefill aquecido: antigo → tiled | Ganho aquecido | Decode aquecido: antigo → tiled | Esperas prefill/decode | Fallback CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | 130,88 → 119,21 s | 120,99 → 108,28 s | 10,5% | 4,02 → 4,00 tokens/s | 397/327 por versão | 0 |
+| Qwen2.5 Coder 3B Q4_K_M | 92,39 → 87,88 s | 84,18 → 79,14 s | 6,0% | 6,96 → 6,87 tokens/s | 397/327 por versão | 0 |
 
-Os IDs repetiram nas duas rodadas de cada modelo. A segunda rodada não enviou pesos ao dispositivo; o número menor de esperas no prefill (397 contra 687/683) corresponde às cópias omitidas depois do aquecimento. Frente à medição anterior de uma execução por modelo (119,58/87,58 s), os tempos frios atuais são semelhantes, enquanto os tempos aquecidos foram menores. Essa comparação entre sessões não controla variação de carga da GPU e não é uma medição A/B do shader antigo; portanto não atribuo toda a diferença ao tile.
+Os IDs greedy repetiram nas duas rodadas dentro de cada versão, e a comparação direta da CLI confirmou igualdade entre as versões nos dois modelos: Qwen3 `28867 3070 16 24`; Qwen2.5 `28867 63527 220 16`. Houve zero fallback CPU. As esperas e submissões foram idênticas entre as versões: 397 no prefill aquecido e 327 no decode, confirmando que o tile reduz o tempo de prefill sem alterar a quantidade de sincronizações ou acelerar o decode. As diferenças observadas no prefill aquecido foram 12,71 s (10,5%) no Qwen3 e 5,04 s (6,0%) no Qwen2.5. Cada versão foi medida em processo independente; modelo, prompt, configuração de build, hardware e repetições foram os mesmos, mas a ordem e a variação térmica da GPU ainda podem influenciar os resultados.
 
 O shader ainda usa uma fence por grupo de projeções, e o KV cache/atenção continuam na CPU. Portanto esta mudança não reduz as 109 esperas por passo de decode observadas na linha de base. O GEMM tiled geral e a residência integral do decode permanecem abertos.
