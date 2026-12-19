@@ -27,7 +27,7 @@ O comando `Ynix AI Engine.exe benchmark` mantém uma instância do runtime e do 
 
 Os mesmos arquivos GGUF foram executados na mesma RX 580 pela CLI local do `llama.cpp` (`-n 8 --temp 0 -st -dev Vulkan0 -ngl all --no-warmup --perf`). A referência informou 20,8 tokens/s para Qwen3 e 24,4 tokens/s para Qwen2.5. Portanto, o decode do Ynix está cerca de 3,6 e 3,5 vezes mais lento, respectivamente. São benchmarks curtos de verificação na GPU, não uma suíte completa; a formatação dos prompts varia entre as CLIs, então as taxas de prefill não são diretamente comparáveis. As repetições do Ynix mantiveram os mesmos IDs greedy e registraram zero fallback de GEMV para CPU, confirmando o uso do backend Vulkan. O comando `benchmark` exclui a construção do modelo dos tempos por execução e desconsidera a primeira execução ao calcular a média sustentada.
 
-A diferença de desempenho ainda é um alvo importante de otimização. O runtime continua cruzando a fronteira entre CPU e GPU após cada projeção dependente e usa GEMV no prefill do prompt; ainda não há kernels fundidos para camadas completas do Transformer nem prefill em lote. O benchmark já registra working set, commit e alocações device-local do engine nos dois modelos-alvo; contextos maiores, pressão/fallback de VRAM e comparações controladas com mais execuções ainda precisam ser medidos.
+A diferença de desempenho ainda é um alvo importante de otimização. O runtime continua cruzando a fronteira entre CPU e GPU após cada projeção dependente e usa GEMV no prefill do prompt; ainda não há kernels fundidos para camadas completas do Transformer nem prefill em lote. O benchmark já registra working set, commit e alocações device-local do engine nos dois modelos-alvo. O fallback híbrido foi medido com o cache Vulkan limitado em ambos; ainda faltam contextos maiores, contenção real por outros processos da GPU e comparações de desempenho com mais execuções.
 
 ### Reuso dos fatores trigonométricos do RoPE
 
@@ -60,6 +60,17 @@ Com Vulkan desativado por `VK_ICD_FILENAMES`, cinco rodadas aquecidas do benchma
 | Qwen2.5 Coder 3B | `42719 1953 0 45674 1133 704 86059 277 24709 73158 30` |
 
 Os IDs coincidem com as sequências de referência previamente validadas até EOS. A mudança elimina quantizações e armazenamento temporário repetidos; ainda é necessário medir mais repetições sob carga controlada para quantificar seu efeito no tempo total.
+
+### Cache Vulkan limitado e execução híbrida — 19/12/2026
+
+Reduzi artificialmente o limite do cache Vulkan e executei três rodadas por modelo (a primeira foi descartada da média), com prompt `Oi` e limite de 16 tokens. O contador de fallbacks mostra projeções atendidas pela CPU enquanto outras continuam no Vulkan. O engine manteve os mesmos IDs das execuções de referência até EOS.
+
+| Modelo | Limite configurado | Pico device-local do engine | Lotes Vulkan | MLPs fundidos | GEMVs isolados | Fallbacks CPU | Decode aquecido |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B | 1.536 MiB | 1.534,8 MiB | 990 | 468 | 522 | 1.080 | 3,40 tokens/s |
+| Qwen2.5 Coder 3B | 1.024 MiB | 1.023,9 MiB | 2.009 | 943 | 1.189 | 3.157 | 4,03 tokens/s |
+
+No Qwen3, o modo híbrido gerou `81096 0 26525 232 45674 39486 30 26525 232`; no Qwen2.5, `42719 1953 0 45674 1133 704 86059 277 24709 73158 30`. Cada sequência foi reproduzida nas três rodadas e terminou por EOS. O uso device-local do engine ficou abaixo do teto configurado. Esse teste confirma o fallback com cache limitado, mas não reproduz contenção causada por outros processos da GPU nem pressão de KV cache em contexto longo.
 
 ### Pico de memória no benchmark — 19/12/2026
 

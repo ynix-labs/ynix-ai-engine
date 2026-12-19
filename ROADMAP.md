@@ -36,6 +36,8 @@ A v1.0 será considerada **100% pronta** quando todos os critérios de aceite ab
 
 **Progresso complementar — CPU (19/12/2026):** no caminho de fallback, o lote CPU reutiliza os blocos Q8_K da ativação entre projeções Q4_K que recebem a mesma entrada. Build Release e testes passaram; as saídas dos dois modelos-alvo mantiveram os IDs greedy esperados até EOS. As medições curtas não confirmam ganho de velocidade, então esse resultado reduz trabalho redundante sem alterar a avaliação pendente de desempenho controlado.
 
+**Progresso complementar — modo híbrido (19/12/2026):** os dois modelos-alvo foram executados em três rodadas com limites explícitos de cache Vulkan (1.536 MiB no Qwen3 e 1.024 MiB no Qwen2.5). O engine combinou lotes Vulkan e projeções em CPU, manteve as sequências greedy até EOS e não excedeu os limites device-local. Ainda faltam pressão concorrente de outros processos e contextos longos.
+
 ## 🧭 Roadmap pós-v1.0: expansão e multimodal
 
 Os itens abaixo não bloqueiam a v1.0 e começam após fechar a validação numérica e o backend Vulkan nos dois modelos Qwen-alvo:
