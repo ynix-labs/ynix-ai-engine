@@ -17,10 +17,11 @@ Para repetir a comparação em uma máquina de desenvolvimento:
 .\scripts\validate_tokenizer.ps1 `
   -ReferenceTokenizer "caminho\llama-tokenize.exe" `
   -Qwen3Model "caminho\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf" `
-  -Qwen25Model "caminho\Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M.gguf"
+  -Qwen25Model "caminho\Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M.gguf" `
+  -Qwen35Model "caminho\Huihui-Qwen3.5-4B-Claude-4.6-Opus-abliterated.Q4_K_M.gguf"
 ```
 
-O script executa 26 prompts nos dois modelos contra o binário externo `llama-tokenize.exe`. Esse comparador é opcional e não é usado pelo build nem pelo runtime Ynix. O teste unitário permanente cobre as regras Qwen2 com vocabulário sintético. A pré-tokenização Qwen2 difere da GPT-2 genérica registrada em `tokenizer.ggml.model`; o identificador relevante é `tokenizer.ggml.pre` (ver [regex do tokenizer Qwen2](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen2/tokenization_qwen2.py#L421) e [mapeamento de pre-tokenizadores no llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-vocab.cpp#L2837)).
+O script executa 23 prompts nos modelos Qwen3, Qwen2.5 e, opcionalmente, Qwen3.5 contra o binário externo `llama-tokenize.exe`. Nesta rodada, os três modelos passaram (69/69 pares). A lista inclui acentos, emoji, CJK, pontuação, espaços e ChatML com quebras de linha reais. O comparador é opcional e não é usado pelo build nem pelo runtime Ynix. O teste unitário permanente cobre as regras Qwen2 com vocabulário sintético; a cobertura completa de Unicode e bytes segue aberta. A pré-tokenização Qwen2 difere da GPT-2 genérica registrada em `tokenizer.ggml.model`; o identificador relevante é `tokenizer.ggml.pre` (ver [regex do tokenizer Qwen2](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen2/tokenization_qwen2.py#L421) e [mapeamento de pre-tokenizadores no llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-vocab.cpp#L2837)).
 
 Para comparar uma distribuição completa, use o comparador opcional (ele chama `llama-perplexity` somente como referência de desenvolvimento):
 
@@ -45,7 +46,7 @@ O extrator de mensagem padrão identificava um trecho de concatenação Jinja (`
 
 ### Correção da pré-tokenização Qwen2
 
-A comparação por texto revelou IDs diferentes em espaços repetidos e pontuação adjacente a letras. O GGUF declara `tokenizer.ggml.pre = qwen2`, mas o runtime aplicava o splitter GPT-2 genérico. O runtime agora seleciona as regras pelo metadado do GGUF; números são isolados e um caractere prefixo pode permanecer junto à sequência de letras, conforme esse pre-tokenizador. O caso sintético virou teste unitário. O script diferencial comparou 26 prompts em cada GGUF-alvo (52 pares modelo/prompt), incluindo acentos, emoji, CJK, pontuação, espaços repetidos, números, contrações e tokens ChatML; todos os IDs coincidiram com `llama-tokenize` nesta amostra. A cobertura integral do tokenizer segue aberta.
+A comparação por texto revelou IDs diferentes em espaços repetidos e pontuação adjacente a letras. O GGUF declara `tokenizer.ggml.pre = qwen2`, mas o runtime aplicava o splitter GPT-2 genérico. O runtime agora seleciona as regras pelo metadado do GGUF; números são isolados e um caractere prefixo pode permanecer junto à sequência de letras, conforme esse pre-tokenizador. O caso sintético virou teste unitário. O script diferencial comparou 26 prompts nos dois GGUF-alvo originais (52 pares históricos). A versão atual compara 23 prompts em cada um dos três modelos, incluindo Qwen3.5 (69 pares confirmados nesta rodada), com acentos, emoji, CJK, pontuação, espaços repetidos, números, contrações e ChatML com quebras reais; todos os IDs coincidiram com `llama-tokenize` nessa amostra. A cobertura integral do tokenizer segue aberta.
 
 ## Logits e metadados
 

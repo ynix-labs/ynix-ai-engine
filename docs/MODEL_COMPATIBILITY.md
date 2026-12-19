@@ -63,7 +63,7 @@ Os 14 arquivos de `models/language` passaram por `inspect --validate`: o formato
 
 ## 🧪 Validações atuais
 
-- **Tokenizer:** 26 prompts comparados com `llama-tokenize` em cada GGUF-alvo (52 pares modelo/prompt), incluindo ASCII, acentos, emoji, CJK, pontuação, espaços repetidos, números, contrações, tokens especiais e ChatML. Os IDs coincidiram nessa amostra. O comparador externo é opcional e não é dependência do build nem do runtime.
+- **Tokenizer:** 23 prompts comparados com `llama-tokenize` em cada um de três modelos (Qwen3, Qwen2.5 e Qwen3.5; 69 pares), incluindo ASCII, acentos, emoji, CJK, pontuação, espaços repetidos, números, contrações e ChatML com quebras reais. Os IDs coincidiram nessa amostra. O comparador externo é opcional e não é dependência do build nem do runtime.
 - **Q4_K/Q6_K:** 1.012 blocos reais de cada GGUF-alvo comparados com os decodificadores de referência; erro absoluto máximo observado nos valores decodificados: `0`.
 - **Templates:** corrigida a interpretação de uma concatenação Jinja dinâmica como texto literal de mensagem de sistema no Qwen3; há teste de regressão. A mensagem de sistema estática do Qwen2.5 continua sendo aplicada.
 - **Qwen3 Huihui, prompt `Oi`:** quatro IDs greedy iguais à referência (`81096 0 26525 232`). A logprob do token líder foi `-0,050627` no Ynix e `-0,034825` na referência.
