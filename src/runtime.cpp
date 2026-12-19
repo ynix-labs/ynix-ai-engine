@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 
@@ -327,6 +328,49 @@ std::vector<std::vector<float>> QwenRuntime::matvec_batch(
     return outputs;
 }
 
+std::vector<std::vector<float>> QwenRuntime::matvec_token_batch(
+    const std::vector<std::string>& names, std::span<const float> inputs,
+    std::size_t token_count, std::size_t input_width) const {
+    if (token_count == 0 || input_width == 0 || token_count > std::numeric_limits<std::size_t>::max() / input_width ||
+        inputs.size() != token_count * input_width)
+        throw std::invalid_argument("dimensoes invalidas para matvec de tokens em lote");
+
+    constexpr std::size_t token_chunk = 128;
+    std::vector<std::vector<float>> outputs(names.size());
+    for (std::size_t first = 0; first < token_count; first += token_chunk) {
+        const auto count = std::min(token_chunk, token_count - first);
+        const auto chunk_inputs = inputs.subspan(first * input_width, count * input_width);
+        bool executed_on_gpu = false;
+        if (vulkan_ && !names.empty() && names.size() <= 3) {
+            std::vector<VulkanMatVecRequest> requests;
+            requests.reserve(names.size());
+            for (const auto& name : names) {
+                const auto& item = tensor(name);
+                requests.push_back({&item, model_.tensor_data(item)});
+            }
+            if (auto chunk_outputs = vulkan_->try_matvec_token_batch(requests, chunk_inputs, count, input_width)) {
+                ++gpu_batch_submissions_;
+                for (std::size_t projection = 0; projection < names.size(); ++projection) {
+                    auto& output = outputs[projection];
+                    output.insert(output.end(), (*chunk_outputs)[projection].begin(),
+                                  (*chunk_outputs)[projection].end());
+                }
+                executed_on_gpu = true;
+            }
+        }
+        if (!executed_on_gpu) {
+            for (std::size_t token = 0; token < count; ++token) {
+                const auto one_input = chunk_inputs.subspan(token * input_width, input_width);
+                auto one_output = matvec_batch(names, one_input);
+                for (std::size_t projection = 0; projection < names.size(); ++projection)
+                    outputs[projection].insert(outputs[projection].end(), one_output[projection].begin(),
+                                               one_output[projection].end());
+            }
+        }
+    }
+    return outputs;
+}
+
 std::vector<float> QwenRuntime::matvec_swiglu_down(
     const std::string& prefix, std::span<const float> input) const {
     const auto& gate = tensor(prefix + "ffn_gate.weight");
@@ -572,16 +616,144 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
     return matvec(head, hidden);
 }
 
+std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint32_t> token_ids) {
+    if (token_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
+    if (token_ids.size() > config_.context_length)
+        throw std::out_of_range("prompt excede contexto configurado");
+    if (config_.architecture == "qwen35") {
+        std::vector<float> logits;
+        for (std::size_t position = 0; position < token_ids.size(); ++position)
+            logits = forward_token(token_ids[position], position, position + 1 == token_ids.size());
+        return logits;
+    }
+
+    const auto token_count = token_ids.size();
+    const auto hidden_width = config_.hidden_size;
+    std::vector<float> hidden(token_count * hidden_width);
+    const auto& embedding = tensor("token_embd.weight");
+    const auto embedding_data = model_.tensor_data(embedding);
+    for (std::size_t token = 0; token < token_count; ++token) {
+        const auto values = cpu_embedding(embedding, embedding_data, token_ids[token]);
+        std::copy(values.begin(), values.end(), hidden.begin() + static_cast<std::ptrdiff_t>(token * hidden_width));
+    }
+
+    const auto query_width = config_.query_heads * config_.head_dimension;
+    const auto kv_width = config_.kv_heads * config_.head_dimension;
+    for (std::size_t layer = 0; layer < config_.layer_count; ++layer) {
+        const auto prefix = "blk." + std::to_string(layer) + ".";
+        const auto residual = hidden;
+        auto normalized = hidden;
+        const auto attention_norm = vector(prefix + "attn_norm.weight");
+        for (std::size_t token = 0; token < token_count; ++token)
+            cpu_rms_norm(std::span<float>(normalized).subspan(token * hidden_width, hidden_width),
+                         attention_norm, config_.rms_norm_epsilon);
+
+        auto qkv = matvec_token_batch({prefix + "attn_q.weight", prefix + "attn_k.weight",
+                                       prefix + "attn_v.weight"}, normalized, token_count, hidden_width);
+        if (qkv[0].size() != token_count * query_width || qkv[1].size() != token_count * kv_width ||
+            qkv[2].size() != token_count * kv_width)
+            throw std::runtime_error("largura Q/K/V inesperada no prefill em lote");
+        auto& query = qkv[0];
+        auto& key = qkv[1];
+        auto& value = qkv[2];
+        for (auto* projection : {&query, &key, &value}) {
+            const auto suffix = projection == &query ? "attn_q.bias" : projection == &key ? "attn_k.bias" : "attn_v.bias";
+            const auto bias_name = prefix + suffix;
+            if (!has_tensor(bias_name)) continue;
+            const auto bias = vector(bias_name);
+            const auto width = projection->size() / token_count;
+            if (bias.size() != width) throw std::runtime_error("bias/projecao com tamanhos diferentes: " + bias_name);
+            for (std::size_t token = 0; token < token_count; ++token)
+                for (std::size_t i = 0; i < width; ++i)
+                    (*projection)[token * width + i] += bias[i];
+        }
+
+        std::vector<float> attended(token_count * query_width);
+        const auto q_norm = config_.architecture == "qwen3" ? vector(prefix + "attn_q_norm.weight")
+                                                               : std::vector<float>{};
+        const auto k_norm = config_.architecture == "qwen3" ? vector(prefix + "attn_k_norm.weight")
+                                                               : std::vector<float>{};
+        for (std::size_t token = 0; token < token_count; ++token) {
+            const auto position = token;
+            auto q = std::span<float>(query).subspan(token * query_width, query_width);
+            auto k = std::span<float>(key).subspan(token * kv_width, kv_width);
+            const auto v = std::span<const float>(value).subspan(token * kv_width, kv_width);
+            if (config_.architecture == "qwen3") {
+                for (std::size_t head = 0; head < config_.query_heads; ++head)
+                    cpu_rms_norm(q.subspan(head * config_.head_dimension, config_.head_dimension),
+                                 q_norm, config_.rms_norm_epsilon);
+                for (std::size_t head = 0; head < config_.kv_heads; ++head)
+                    cpu_rms_norm(k.subspan(head * config_.head_dimension, config_.head_dimension),
+                                 k_norm, config_.rms_norm_epsilon);
+            }
+            cpu_rope(q, config_.query_heads, config_.head_dimension, position, config_.rope_frequency_base);
+            cpu_rope(k, config_.kv_heads, config_.head_dimension, position, config_.rope_frequency_base);
+            kv_cache_.append_and_attend(layer, position, q, k, v,
+                std::span<float>(attended).subspan(token * query_width, query_width));
+        }
+
+        auto attention_outputs = matvec_token_batch({prefix + "attn_output.weight"}, attended,
+                                                     token_count, query_width);
+        if (attention_outputs[0].size() != hidden.size())
+            throw std::runtime_error("largura da projecao de atencao inesperada no prefill em lote");
+        hidden = std::move(attention_outputs[0]);
+        for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] += residual[i];
+
+        const auto ffn_residual = hidden;
+        normalized = hidden;
+        const auto ffn_norm = vector(prefix + "ffn_norm.weight");
+        for (std::size_t token = 0; token < token_count; ++token)
+            cpu_rms_norm(std::span<float>(normalized).subspan(token * hidden_width, hidden_width),
+                         ffn_norm, config_.rms_norm_epsilon);
+        std::vector<float> down_values;
+        if (vulkan_) {
+            const auto& gate = tensor(prefix + "ffn_gate.weight");
+            const auto& up = tensor(prefix + "ffn_up.weight");
+            const auto& down = tensor(prefix + "ffn_down.weight");
+            if (auto fused = vulkan_->try_swiglu_down(
+                    gate, model_.tensor_data(gate), up, model_.tensor_data(up),
+                    down, model_.tensor_data(down), normalized, token_count)) {
+                ++gpu_batch_submissions_;
+                ++gpu_fused_mlp_submissions_;
+                down_values = std::move(*fused);
+            }
+        }
+        if (down_values.empty()) {
+            auto gate_up = matvec_token_batch({prefix + "ffn_gate.weight", prefix + "ffn_up.weight"},
+                                              normalized, token_count, hidden_width);
+            if (gate_up[0].size() != gate_up[1].size())
+                throw std::runtime_error("larguras gate/up diferentes no prefill em lote");
+            const auto intermediate_width = gate_up[0].size() / token_count;
+            for (std::size_t token = 0; token < token_count; ++token) {
+                auto gate = std::span<float>(gate_up[0]).subspan(token * intermediate_width, intermediate_width);
+                const auto up = std::span<const float>(gate_up[1]).subspan(token * intermediate_width, intermediate_width);
+                cpu_silu(gate);
+                for (std::size_t i = 0; i < intermediate_width; ++i) gate[i] *= up[i];
+            }
+            auto down = matvec_token_batch({prefix + "ffn_down.weight"}, gate_up[0],
+                                           token_count, intermediate_width);
+            down_values = std::move(down[0]);
+        }
+        if (down_values.size() != ffn_residual.size())
+            throw std::runtime_error("largura da projecao down inesperada no prefill em lote");
+        hidden = std::move(down_values);
+        for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] += ffn_residual[i];
+    }
+
+    auto final_hidden = std::span<float>(hidden).subspan((token_count - 1) * hidden_width, hidden_width);
+    const auto output_norm = vector("output_norm.weight");
+    cpu_rms_norm(final_hidden, output_norm, config_.rms_norm_epsilon);
+    const auto head = has_tensor("output.weight") ? "output.weight" : "token_embd.weight";
+    return matvec(head, final_hidden);
+}
+
 std::vector<float> QwenRuntime::evaluate_prompt(const std::vector<ChatMessage>& messages) {
     reset();
     const auto prompt_ids = tokenizer_.encode(format_chat_prompt(messages, model_.info()));
     if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
     if (prompt_ids.size() > config_.context_length)
         throw std::out_of_range("prompt excede contexto configurado");
-    std::vector<float> logits;
-    for (std::size_t position = 0; position < prompt_ids.size(); ++position)
-        logits = forward_token(prompt_ids[position], position, position + 1 == prompt_ids.size());
-    return logits;
+    return forward_prompt_tokens(prompt_ids);
 }
 
 std::vector<float> QwenRuntime::evaluate_raw_prompt(std::string_view prompt,
@@ -592,10 +764,7 @@ std::vector<float> QwenRuntime::evaluate_raw_prompt(std::string_view prompt,
     if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
     if (prompt_ids.size() > config_.context_length)
         throw std::out_of_range("prompt excede contexto configurado");
-    std::vector<float> logits;
-    for (std::size_t position = 0; position < prompt_ids.size(); ++position)
-        logits = forward_token(prompt_ids[position], position, position + 1 == prompt_ids.size());
-    return logits;
+    return forward_prompt_tokens(prompt_ids);
 }
 
 GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
@@ -614,10 +783,8 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
         throw std::out_of_range("prompt e resposta excedem contexto configurado");
 
     std::mt19937_64 random(options.seed);
-    std::vector<float> logits;
     const auto prefill_start = std::chrono::steady_clock::now();
-    for (std::size_t position = 0; position < prompt_ids.size(); ++position)
-        logits = forward_token(prompt_ids[position], position, position + 1 == prompt_ids.size());
+    auto logits = forward_prompt_tokens(prompt_ids);
     const auto decode_start = std::chrono::steady_clock::now();
 
     GenerationResult result;

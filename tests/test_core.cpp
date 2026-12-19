@@ -345,6 +345,33 @@ void test_vulkan_quantized_matvec() {
                     std::to_string(type) + ": GPU=" + std::to_string((*batch)[1][i]) +
                     ", reference=" + std::to_string((*half_expected)[i]));
         }
+
+        constexpr std::size_t token_count = 3;
+        std::vector<float> token_inputs(token_count * width);
+        for (std::size_t token = 0; token < token_count; ++token)
+            for (std::size_t i = 0; i < width; ++i)
+                token_inputs[token * width + i] = input[i] * static_cast<float>(token + 1);
+        const auto token_batch = backend->try_matvec_token_batch(requests, token_inputs, token_count, width);
+        require(token_batch.has_value(), "Vulkan token-batched GEMV did not execute");
+        require(token_batch->size() == requests.size(), "token-batched GEMV returned wrong projection count");
+        const std::array<const ynix_ai_engine::TensorInfo*, 3> request_tensors{
+            &tensor, &half_tensor, &tensor};
+        const std::array<std::span<const std::byte>, 3> request_weights{
+            weights, half_weights, weights};
+        for (std::size_t request = 0; request < requests.size(); ++request) {
+            const auto output_width = static_cast<std::size_t>(request_tensors[request]->dimensions[1]);
+            require((*token_batch)[request].size() == token_count * output_width,
+                    "token-batched GEMV returned wrong output shape");
+            for (std::size_t token = 0; token < token_count; ++token) {
+                const auto token_input = std::span<const float>(token_inputs).subspan(token * width, width);
+                const auto expected_token = backend->try_matvec(
+                    *request_tensors[request], request_weights[request], token_input);
+                require(expected_token.has_value(), "single-token GEMV reference did not execute");
+                for (std::size_t row = 0; row < output_width; ++row)
+                    near((*token_batch)[request][token * output_width + row], (*expected_token)[row], tolerance,
+                         "token-batched Vulkan GEMV differs from single-token reference");
+            }
+        }
     }
 
     constexpr std::size_t chunked_rows = 65536; // Exceeds Vulkan's minimum X dispatch limit of 65535.
@@ -449,6 +476,27 @@ void test_vulkan_fused_swiglu() {
     const auto expected = ynix_ai_engine::cpu_matvec(down, down_weights, gate_reference);
     for (std::size_t i = 0; i < actual->size(); ++i)
         near((*actual)[i], expected[i], 2e-4f, "fused Vulkan SwiGLU differs from CPU reference");
+
+    constexpr std::size_t token_count = 3;
+    std::vector<float> token_inputs(token_count * width);
+    for (std::size_t token = 0; token < token_count; ++token)
+        std::fill_n(token_inputs.begin() + static_cast<std::ptrdiff_t>(token * width), width,
+                    static_cast<float>(token + 1));
+    const auto token_outputs = backend->try_swiglu_down(
+        gate, gate_weights, up, up_weights, down, down_weights, token_inputs, token_count);
+    require(token_outputs.has_value() && token_outputs->size() == token_count * width,
+            "Vulkan token-batched fused SwiGLU returned wrong shape");
+    for (std::size_t token = 0; token < token_count; ++token) {
+        const auto token_input = std::span<const float>(token_inputs).subspan(token * width, width);
+        auto token_gate = ynix_ai_engine::cpu_matvec(gate, gate_weights, token_input);
+        const auto token_up = ynix_ai_engine::cpu_matvec(up, up_weights, token_input);
+        ynix_ai_engine::cpu_silu(token_gate);
+        for (std::size_t i = 0; i < rows; ++i) token_gate[i] *= token_up[i];
+        const auto token_expected = ynix_ai_engine::cpu_matvec(down, down_weights, token_gate);
+        for (std::size_t i = 0; i < width; ++i)
+            near((*token_outputs)[token * width + i], token_expected[i], 2e-4f,
+                 "token-batched fused Vulkan SwiGLU differs from CPU reference");
+    }
 
     std::vector<std::byte> up_q6_weights(rows * 210, std::byte{0});
     for (std::size_t row = 0; row < rows; ++row) {

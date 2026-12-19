@@ -44,13 +44,22 @@ public:
     std::optional<std::vector<std::vector<float>>> try_matvec_batch(
         std::span<const VulkanMatVecRequest> requests,
         std::span<const float> input);
+    // Applies up to three projections to token-major activations in one submission.
+    // Each returned vector is token-major and has token_count * output_width values.
+    std::optional<std::vector<std::vector<float>>> try_matvec_token_batch(
+        std::span<const VulkanMatVecRequest> requests,
+        std::span<const float> token_major_inputs,
+        std::size_t token_count,
+        std::size_t input_width);
 
-    // Runs gate/up GEMVs, SwiGLU activation, and the down GEMV in one queue submission.
+    // Runs gate/up projections, SwiGLU activation, and down for one or more token rows
+    // in a single queue submission.
     std::optional<std::vector<float>> try_swiglu_down(
         const TensorInfo& gate, std::span<const std::byte> gate_weights,
         const TensorInfo& up, std::span<const std::byte> up_weights,
         const TensorInfo& down, std::span<const std::byte> down_weights,
-        std::span<const float> input);
+        std::span<const float> token_major_input,
+        std::size_t token_count = 1);
 
 private:
     struct Impl;

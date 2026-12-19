@@ -14,6 +14,10 @@ layout(push_constant) uniform Parameters {
     uint row_count;
     uint quant_type;
     uint output_row_base;
+    uint output_stride;
+    uint token_count;
+    uint token_base;
+    uint input_token_stride;
 } parameters;
 
 shared float partial_sums[128];
@@ -101,7 +105,8 @@ float scalar_value(uint byte_offset, uint quant_type) {
 
 void main() {
     uint local_row = gl_WorkGroupID.x;
-    if (local_row >= parameters.row_count) return;
+    uint token_index = gl_WorkGroupID.y + parameters.token_base;
+    if (local_row >= parameters.row_count || token_index >= parameters.token_count) return;
 
     uint row_bytes;
     if (parameters.quant_type == 0u) row_bytes = parameters.input_width * 4u;
@@ -129,7 +134,7 @@ void main() {
                      parameters.quant_type == 13u ? q5_value(block_offset, block_index) :
                      q6_value(block_offset, block_index);
         }
-        sum += weight * input_values[i];
+        sum += weight * input_values[token_index * parameters.input_token_stride + i];
     }
 
     partial_sums[gl_LocalInvocationID.x] = sum;
@@ -140,5 +145,5 @@ void main() {
         barrier();
     }
     if (gl_LocalInvocationID.x == 0u)
-        output_values[parameters.output_row_base + local_row] = partial_sums[0];
+        output_values[token_index * parameters.output_stride + parameters.output_row_base + local_row] = partial_sums[0];
 }

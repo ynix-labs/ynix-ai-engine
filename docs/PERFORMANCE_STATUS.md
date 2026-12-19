@@ -27,7 +27,7 @@ O comando `Ynix AI Engine.exe benchmark` mantém uma instância do runtime e do 
 
 Os mesmos arquivos GGUF foram executados na mesma RX 580 pela CLI local do `llama.cpp` (`-n 8 --temp 0 -st -dev Vulkan0 -ngl all --no-warmup --perf`). A referência informou 20,8 tokens/s para Qwen3 e 24,4 tokens/s para Qwen2.5. Portanto, o decode do Ynix está cerca de 3,6 e 3,5 vezes mais lento, respectivamente. São benchmarks curtos de verificação na GPU, não uma suíte completa; a formatação dos prompts varia entre as CLIs, então as taxas de prefill não são diretamente comparáveis. As repetições do Ynix mantiveram os mesmos IDs greedy e registraram zero fallback de GEMV para CPU, confirmando o uso do backend Vulkan. O comando `benchmark` exclui a construção do modelo dos tempos por execução e desconsidera a primeira execução ao calcular a média sustentada.
 
-A diferença de desempenho ainda é um alvo importante de otimização. O runtime continua cruzando a fronteira entre CPU e GPU após cada projeção dependente e usa GEMV no prefill do prompt; ainda não há kernels fundidos para camadas completas do Transformer nem prefill em lote. O benchmark já registra working set, commit e alocações device-local do engine nos dois modelos-alvo. O fallback híbrido foi validado com limites explícitos e pressão concorrente; ainda faltam contextos próximos ao limite configurado e comparações de desempenho com mais execuções.
+**Linha de base anterior ao prefill em lote:** a diferença de desempenho continua sendo um alvo importante. O runtime ainda cruza a fronteira entre CPU e GPU após cada projeção dependente e não tem kernels fundidos para camadas completas do Transformer. O benchmark registra working set, commit e alocações device-local do engine nos dois modelos-alvo. O fallback híbrido foi validado com limites explícitos e pressão concorrente; ainda faltam contextos próximos ao limite configurado e comparações de desempenho com mais execuções.
 
 ### Reuso dos fatores trigonométricos do RoPE
 
@@ -201,7 +201,26 @@ Executei quatro rodadas por modelo com a CLI Release, prompt `Oi`, oito tokens d
 
 O comando foi `benchmark <modelo> Oi 8 4`. A média de prefill aquecida usa três rodadas; as taxas de decode variaram de 5,96 a 6,07 tokens/s no Qwen3 e de 7,51 a 7,72 no Qwen2.5. O resultado é repetível nessa carga curta, mas não mede respostas longas nem confirma a aceleração de prompts extensos. A próxima etapa de desempenho continua sendo prefill em lote e redução das sincronizações entre CPU e GPU.
 
-O contador registrou, por geração, 288 chamadas Vulkan em lote e 146 GEMVs isolados no Qwen3; no Qwen2.5, 666 chamadas em lote e 335 GEMVs isolados. Cada caminho Vulkan encerra a submissão esperando uma fence antes de devolver resultados ao host. Isso confirma que a frequência de ida e volta CPU/GPU é um alvo concreto: o próximo desenho deve manter ativações intermediárias no dispositivo e agrupar etapas dependentes, além de processar o prefill em lote.
+Cada linha da medição base, anterior ao prefill em lote, registrou por geração 1.152 chamadas Vulkan em lote e 584 GEMVs isolados no Qwen3; no Qwen2.5, 2.664 chamadas em lote e 1.340 GEMVs isolados. Cada caminho Vulkan encerra a submissão esperando uma fence antes de devolver resultados ao host. Isso confirma que a frequência de ida e volta CPU/GPU é um alvo concreto: manter ativações intermediárias no dispositivo e agrupar etapas dependentes continua como trabalho futuro, mesmo com a redução inicial de chamadas no prefill.
+
+### Prefill em lote por camada — validação inicial — 19/12/2026
+
+O prefill de Qwen3 e Qwen2.5 agora calcula as projeções independentes de vários tokens por lote de até 128. O runtime registra os dispatches por token no mesmo command buffer, preserva a ordem causal ao atualizar/consultar o KV cache e espera uma fence por grupo de projeções. O MLP SwiGLU também ganhou caminho fundido que processa vários tokens em uma submissão.
+
+Build Release e `ctest` passaram. Fixtures Vulkan comparam o novo GEMV por tokens com chamadas individuais nos tipos quantizados testados; outro fixture compara o MLP fundido com o resultado CPU para três tokens. No fixture de runtime, os logits do último token em prefill coincidem exatamente com a execução incremental para Qwen2 e Qwen3.
+
+Quatro rodadas curtas por modelo repetiram os mesmos IDs greedy e registraram zero fallback de GEMV para CPU. Em cada execução curta, as chamadas em lote/isoladas caíram de 1.152/584 para 612/260 no Qwen3 e de 2.664/1.340 para 612/260 no Qwen2.5. Comparando com as quatro rodadas documentadas na seção anterior:
+
+| Modelo | Prefill aquecido antes → após | Ganho medido | Decode aquecido antes → após |
+|---|---:|---:|---:|
+| Huihui Qwen3 4B | 5,82 → 6,65 tokens/s | +14,3% | 6,00 → 6,14 tokens/s |
+| Qwen2.5 Coder 3B | 7,37 → 8,75 tokens/s | +18,7% | 7,58 → 7,73 tokens/s |
+
+Também repeti os prompts longos que exercitam a expansão do KV cache. O Qwen3 processou 559 tokens incluindo template em 131,13 s (4,26 tokens/s), ante 142,21 s (3,93 tokens/s) na medição anterior; os oito IDs foram `28867 3070 16 24 63527 334 54762 5553`. O Qwen2.5 processou 580 tokens em 91,81 s (6,32 tokens/s), ante 94,67 s (6,13 tokens/s); os oito IDs foram `32 96205 91687 18862 36935 10272 25846 384`. Ambos tiveram zero fallback CPU e mantiveram as sequências observadas na linha de base.
+
+Nos prompts longos, as chamadas em lote/isoladas foram de 40.752/20.384 para 900/260 no Qwen3 e de 42.264/21.140 para 900/260 no Qwen2.5. Isso reduz em mais de 97% os contadores de operações GPU registrados para essas gerações. O contador não mede sozinho a latência de cada submissão nem inclui o custo do trabalho CPU, então a redução de operações não equivale diretamente à mesma redução no tempo total.
+
+As amostras curtas repetidas sugerem melhora no prefill, e os prompts longos confirmam a execução funcional. O resultado longo ainda é uma execução por modelo; faltam repetição estatística, contextos próximos de 4.096, pressão de memória e uma medição isolada do tempo de fence. A mudança permanece em validação, não é uma declaração de conclusão do critério v1.0.
 
 ## 🔗 Navegação
 

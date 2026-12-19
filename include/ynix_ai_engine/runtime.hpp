@@ -65,7 +65,7 @@ struct GenerationResult {
 
 std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const GgufInfo& model);
 
-// Incremental, one-token-at-a-time CPU forward path for Qwen2/Qwen3 GGUF.
+// Batched prompt prefill and incremental decode for Qwen2/Qwen3 GGUF, with CPU fallback.
 class QwenRuntime {
 public:
     explicit QwenRuntime(const std::filesystem::path& model_path,
@@ -111,6 +111,11 @@ private:
     std::vector<float> matvec(const std::string& name, std::span<const float> input) const;
     std::vector<std::vector<float>> matvec_batch(const std::vector<std::string>& names,
                                                 std::span<const float> input) const;
+    std::vector<std::vector<float>> matvec_token_batch(const std::vector<std::string>& names,
+                                                      std::span<const float> inputs,
+                                                      std::size_t token_count,
+                                                      std::size_t input_width) const;
+    std::vector<float> forward_prompt_tokens(std::span<const std::uint32_t> token_ids);
     std::vector<float> matvec_swiglu_down(const std::string& prefix,
                                           std::span<const float> input) const;
     std::vector<float> forward_qwen35_recurrent(std::size_t layer, std::span<const float> normalized);

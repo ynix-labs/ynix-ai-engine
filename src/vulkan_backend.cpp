@@ -208,7 +208,7 @@ struct VulkanBackend::Impl {
         VkPushConstantRange push_range{};
         push_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         push_range.offset = 0;
-        push_range.size = sizeof(std::array<std::uint32_t, 4>);
+        push_range.size = sizeof(std::array<std::uint32_t, 8>);
         VkPipelineLayoutCreateInfo pipeline_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pipeline_layout_info.setLayoutCount = 1;
         pipeline_layout_info.pSetLayouts = &descriptor_layout;
@@ -428,7 +428,7 @@ struct VulkanBackend::Impl {
         const TensorInfo& gate, std::span<const std::byte> gate_bytes,
         const TensorInfo& up, std::span<const std::byte> up_bytes,
         const TensorInfo& down, std::span<const std::byte> down_bytes,
-        std::span<const float> values) {
+        std::span<const float> values, std::size_t token_count) {
         const auto rows_of = [](const TensorInfo& tensor, std::uint64_t& rows) {
             if (tensor.dimensions.size() < 2) return false;
             rows = 1;
@@ -444,8 +444,13 @@ struct VulkanBackend::Impl {
             return 0;
         };
         try {
+            if (token_count == 0 || token_count > UINT32_MAX ||
+                token_count > properties.limits.maxComputeWorkGroupCount[1]) return std::nullopt;
             if (gate.dimensions.size() < 2 || up.dimensions.size() < 2 || down.dimensions.size() < 2 ||
-                gate.dimensions[0] != values.size() || up.dimensions[0] != values.size() ||
+                gate.dimensions[0] == 0 || token_count > std::numeric_limits<std::size_t>::max() /
+                    static_cast<std::size_t>(gate.dimensions[0]) ||
+                values.size() != token_count * static_cast<std::size_t>(gate.dimensions[0]) ||
+                gate.dimensions[0] != up.dimensions[0] ||
                 gate.dimensions[1] != up.dimensions[1] || down.dimensions[0] != gate.dimensions[1] ||
                 gate.type == 0 || up.type == 0 || down.type == 0)
                 return std::nullopt;
@@ -454,7 +459,7 @@ struct VulkanBackend::Impl {
                 gate_rows != up_rows || gate_rows > properties.limits.maxComputeWorkGroupCount[0] ||
                 down_rows > properties.limits.maxComputeWorkGroupCount[0]) return std::nullopt;
             const auto intermediate = static_cast<std::size_t>(gate_rows);
-            const auto input_width = values.size();
+            const auto input_width = values.size() / token_count;
             if (intermediate > UINT32_MAX || input_width > UINT32_MAX ||
                 intermediate > SIZE_MAX / (2 * sizeof(float))) return std::nullopt;
             const auto gate_row_bytes = row_bytes(gate.type, input_width);
@@ -463,16 +468,20 @@ struct VulkanBackend::Impl {
             if (gate_row_bytes == 0 || up_row_bytes == 0 || down_row_bytes == 0 ||
                 gate_rows > SIZE_MAX / gate_row_bytes || up_rows > SIZE_MAX / up_row_bytes ||
                 down_rows > SIZE_MAX / down_row_bytes || gate_rows * gate_row_bytes > gate_bytes.size() ||
-                up_rows * up_row_bytes > up_bytes.size() || down_rows * down_row_bytes > down_bytes.size())
+                up_rows * up_row_bytes > up_bytes.size() || down_rows * down_row_bytes > down_bytes.size() ||
+                token_count > SIZE_MAX / (intermediate * 2 * sizeof(float)) ||
+                down_rows > SIZE_MAX / sizeof(float) ||
+                token_count > SIZE_MAX / (static_cast<std::size_t>(down_rows) * sizeof(float)))
                 return std::nullopt;
 
             const VkDeviceSize input_size = values.size_bytes();
-            const VkDeviceSize workspace_size = intermediate * 2 * sizeof(float);
-            const VkDeviceSize result_size = down_rows * sizeof(float);
+            const VkDeviceSize workspace_size = token_count * intermediate * 2 * sizeof(float);
+            const VkDeviceSize result_size = token_count * down_rows * sizeof(float);
             if (input_size > properties.limits.maxStorageBufferRange ||
                 workspace_size > properties.limits.maxStorageBufferRange ||
                 result_size > properties.limits.maxStorageBufferRange ||
-                (intermediate + 127) / 128 > properties.limits.maxComputeWorkGroupCount[0])
+                (intermediate + 127) / 128 > properties.limits.maxComputeWorkGroupCount[0] ||
+                down_rows > properties.limits.maxComputeWorkGroupCount[0])
                 return std::nullopt;
 
             auto& gate_buffer = ensure_weights(gate_bytes.data(), gate_bytes.first(gate_rows * gate_row_bytes));
@@ -525,13 +534,17 @@ struct VulkanBackend::Impl {
                 const auto set = descriptor_sets[projection];
                 vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                                         0, 1, &set, 0, nullptr);
-                const std::array<std::uint32_t, 4> parameters{
-                    static_cast<std::uint32_t>(input_width), static_cast<std::uint32_t>(intermediate),
-                    projection == 0 ? gate.type : up.type,
-                    projection == 0 ? 0u : static_cast<std::uint32_t>(intermediate)};
-                vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                                   0, sizeof(parameters), parameters.data());
-                vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(intermediate), 1, 1);
+                for (std::size_t token = 0; token < token_count; ++token) {
+                    const std::array<std::uint32_t, 8> parameters{
+                        static_cast<std::uint32_t>(input_width), static_cast<std::uint32_t>(intermediate),
+                        projection == 0 ? gate.type : up.type,
+                        projection == 0 ? 0u : static_cast<std::uint32_t>(intermediate),
+                        static_cast<std::uint32_t>(intermediate * 2), static_cast<std::uint32_t>(token_count),
+                        static_cast<std::uint32_t>(token), static_cast<std::uint32_t>(input_width)};
+                    vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                       0, sizeof(parameters), parameters.data());
+                    vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(intermediate), 1, 1);
+                }
             }
 
             VkBufferMemoryBarrier workspace_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
@@ -551,10 +564,11 @@ struct VulkanBackend::Impl {
             vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                                     0, 1, &activation_set, 0, nullptr);
             const std::array<std::uint32_t, 4> activation_parameters{
-                static_cast<std::uint32_t>(intermediate), 0, 0, 0};
+                static_cast<std::uint32_t>(intermediate), static_cast<std::uint32_t>(token_count), 0, 0};
             vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(activation_parameters), activation_parameters.data());
-            vkCmdDispatch(command_buffer, static_cast<std::uint32_t>((intermediate + 127) / 128), 1, 1);
+            vkCmdDispatch(command_buffer, static_cast<std::uint32_t>((intermediate + 127) / 128),
+                          static_cast<std::uint32_t>(token_count), 1);
 
             workspace_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
             workspace_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -566,12 +580,15 @@ struct VulkanBackend::Impl {
             const auto down_set = descriptor_sets[3];
             vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                                     0, 1, &down_set, 0, nullptr);
-            const std::array<std::uint32_t, 4> down_parameters{
-                static_cast<std::uint32_t>(intermediate), static_cast<std::uint32_t>(down_rows),
-                down.type, 0};
-            vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                               0, sizeof(down_parameters), down_parameters.data());
-            vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(down_rows), 1, 1);
+            for (std::size_t token = 0; token < token_count; ++token) {
+                const std::array<std::uint32_t, 8> down_parameters{
+                    static_cast<std::uint32_t>(intermediate), static_cast<std::uint32_t>(down_rows),
+                    down.type, 0, static_cast<std::uint32_t>(down_rows), static_cast<std::uint32_t>(token_count),
+                    static_cast<std::uint32_t>(token), static_cast<std::uint32_t>(intermediate * 2)};
+                vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                   0, sizeof(down_parameters), down_parameters.data());
+                vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(down_rows), 1, 1);
+            }
 
             VkBufferMemoryBarrier result_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
             result_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -585,7 +602,7 @@ struct VulkanBackend::Impl {
                                  0, 0, nullptr, 1, &result_barrier, 0, nullptr);
             submit_commands();
 
-            std::vector<float> result(static_cast<std::size_t>(down_rows));
+            std::vector<float> result(static_cast<std::size_t>(token_count * down_rows));
             std::memcpy(result.data(), output.mapped, static_cast<std::size_t>(result_size));
             return result;
         } catch (...) {
@@ -670,9 +687,11 @@ struct VulkanBackend::Impl {
                 for (std::size_t slot = 0; slot < current_chunks; ++slot) {
                     vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                                             0, 1, &descriptor_sets[slot], 0, nullptr);
-                    const std::array<std::uint32_t, 4> parameters{
+                    const std::array<std::uint32_t, 8> parameters{
                         static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(row_counts[slot]),
-                        static_cast<std::uint32_t>(tensor.type), static_cast<std::uint32_t>(base_rows[slot])};
+                        static_cast<std::uint32_t>(tensor.type), static_cast<std::uint32_t>(base_rows[slot]),
+                        static_cast<std::uint32_t>(row_counts[slot]), 1, 0,
+                        static_cast<std::uint32_t>(width)};
                     vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                                        0, sizeof(parameters), parameters.data());
                     vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(row_counts[slot]), 1, 1);
@@ -790,9 +809,11 @@ struct VulkanBackend::Impl {
                 const auto& item = work[index];
                 vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                                         0, 1, &descriptor_sets[index], 0, nullptr);
-                const std::array<std::uint32_t, 4> parameters{
+                const std::array<std::uint32_t, 8> parameters{
                     static_cast<std::uint32_t>(item.width), static_cast<std::uint32_t>(item.rows),
-                    static_cast<std::uint32_t>(item.tensor->type), static_cast<std::uint32_t>(item.output_base)};
+                    static_cast<std::uint32_t>(item.tensor->type), static_cast<std::uint32_t>(item.output_base),
+                    static_cast<std::uint32_t>(total_rows), 1, 0,
+                    static_cast<std::uint32_t>(item.width)};
                 vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                                    0, sizeof(parameters), parameters.data());
                 vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(item.rows), 1, 1);
@@ -814,6 +835,144 @@ struct VulkanBackend::Impl {
             const auto* output_values = static_cast<const float*>(output.mapped);
             for (const auto& item : work)
                 results.emplace_back(output_values + item.output_base, output_values + item.output_base + item.rows);
+            return results;
+        } catch (...) {
+            return std::nullopt;
+        }
+    }
+
+    std::optional<std::vector<std::vector<float>>> matvec_token_batch(
+        std::span<const VulkanMatVecRequest> requests,
+        std::span<const float> token_major_values,
+        std::size_t token_count,
+        std::size_t input_width) {
+        if (requests.empty() || requests.size() > 3 || token_count == 0 || input_width == 0 ||
+            token_count > UINT32_MAX || token_count > properties.limits.maxComputeWorkGroupCount[1] ||
+            token_count > std::numeric_limits<std::size_t>::max() / input_width ||
+            token_count * input_width != token_major_values.size()) return std::nullopt;
+
+        struct Work {
+            const TensorInfo* tensor{};
+            Buffer* weights{};
+            std::size_t rows{};
+            std::size_t row_bytes{};
+            std::size_t output_base{};
+        };
+        std::vector<Work> work;
+        work.reserve(requests.size());
+        std::size_t total_rows = 0;
+        const auto max_range = static_cast<std::size_t>(properties.limits.maxStorageBufferRange);
+
+        try {
+            if (token_major_values.size_bytes() > max_range) return std::nullopt;
+            for (const auto& request : requests) {
+                if (!request.tensor) return std::nullopt;
+                const auto& tensor = *request.tensor;
+                if ((tensor.type != 0 && tensor.type != 1 && tensor.type != 8 && tensor.type != 12 &&
+                     tensor.type != 13 && tensor.type != 14 && tensor.type != 30) || tensor.dimensions.size() < 2 ||
+                    tensor.dimensions[0] > std::numeric_limits<std::size_t>::max()) return std::nullopt;
+                const auto width = static_cast<std::size_t>(tensor.dimensions[0]);
+                const auto block_width = tensor.type == 8 ? std::size_t{32} :
+                    (tensor.type == 0 || tensor.type == 1 || tensor.type == 30) ? std::size_t{1} : std::size_t{256};
+                if (width != input_width || width % block_width != 0) return std::nullopt;
+
+                std::uint64_t rows64 = 1;
+                for (std::size_t i = 1; i < tensor.dimensions.size(); ++i) {
+                    if (tensor.dimensions[i] != 0 && rows64 > UINT64_MAX / tensor.dimensions[i])
+                        return std::nullopt;
+                    rows64 *= tensor.dimensions[i];
+                }
+                if (rows64 == 0 || rows64 > UINT32_MAX ||
+                    rows64 > properties.limits.maxComputeWorkGroupCount[0] ||
+                    rows64 > std::numeric_limits<std::size_t>::max()) return std::nullopt;
+                const auto rows = static_cast<std::size_t>(rows64);
+                const auto row_bytes = tensor.type == 0 ? width * 4 :
+                    (tensor.type == 1 || tensor.type == 30) ? width * 2 :
+                    width / block_width * (tensor.type == 8 ? 34 : tensor.type == 12 ? 144 : tensor.type == 13 ? 176 : 210);
+                if (row_bytes == 0 || rows > std::numeric_limits<std::size_t>::max() / row_bytes ||
+                    rows * row_bytes > request.weights.size() || rows * row_bytes > max_range ||
+                    rows > std::numeric_limits<std::size_t>::max() - total_rows) return std::nullopt;
+
+                auto& weight_buffer = ensure_weights(request.weights.data(), request.weights.first(rows * row_bytes));
+                work.push_back({&tensor, &weight_buffer, rows, row_bytes, total_rows});
+                total_rows += rows;
+            }
+            if (total_rows == 0 || token_count > max_range / sizeof(float) / total_rows ||
+                token_count * total_rows > UINT32_MAX) return std::nullopt;
+            const auto output_values_count = token_count * total_rows;
+            const auto input_bytes = token_major_values.size_bytes();
+            const auto output_bytes = output_values_count * sizeof(float);
+            ensure_host_buffer(input, input_bytes);
+            ensure_host_buffer(output, output_bytes);
+            std::memcpy(input.mapped, token_major_values.data(), input_bytes);
+
+            for (std::size_t index = 0; index < work.size(); ++index) {
+                const auto& item = work[index];
+                const VkDescriptorBufferInfo descriptors[3]{
+                    {item.weights->handle, 0, item.rows * item.row_bytes},
+                    {input.handle, 0, input_bytes},
+                    {output.handle, 0, output_bytes}};
+                VkWriteDescriptorSet writes[3]{};
+                for (std::uint32_t binding = 0; binding < 3; ++binding) {
+                    writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    writes[binding].dstSet = descriptor_sets[index];
+                    writes[binding].dstBinding = binding;
+                    writes[binding].descriptorCount = 1;
+                    writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    writes[binding].pBufferInfo = &descriptors[binding];
+                }
+                vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+            }
+
+            begin_commands();
+            VkBufferMemoryBarrier input_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            input_barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+            input_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            input_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            input_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            input_barrier.buffer = input.handle;
+            input_barrier.offset = 0;
+            input_barrier.size = input_bytes;
+            vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 0, nullptr, 1, &input_barrier, 0, nullptr);
+            vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            for (std::size_t index = 0; index < work.size(); ++index) {
+                const auto& item = work[index];
+                vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
+                                        0, 1, &descriptor_sets[index], 0, nullptr);
+                const std::array<std::uint32_t, 8> parameters{
+                    static_cast<std::uint32_t>(input_width), static_cast<std::uint32_t>(item.rows),
+                    static_cast<std::uint32_t>(item.tensor->type), static_cast<std::uint32_t>(item.output_base),
+                    static_cast<std::uint32_t>(total_rows), static_cast<std::uint32_t>(token_count), 0,
+                    static_cast<std::uint32_t>(input_width)};
+                for (std::size_t token = 0; token < token_count; ++token) {
+                    auto token_parameters = parameters;
+                    token_parameters[6] = static_cast<std::uint32_t>(token);
+                    vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                       0, sizeof(token_parameters), token_parameters.data());
+                    vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(item.rows), 1, 1);
+                }
+            }
+            VkBufferMemoryBarrier output_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            output_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            output_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            output_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            output_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            output_barrier.buffer = output.handle;
+            output_barrier.offset = 0;
+            output_barrier.size = output_bytes;
+            vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                                 0, 0, nullptr, 1, &output_barrier, 0, nullptr);
+            submit_commands();
+
+            std::vector<std::vector<float>> results(work.size());
+            const auto* output_values = static_cast<const float*>(output.mapped);
+            for (std::size_t i = 0; i < work.size(); ++i) {
+                results[i].resize(token_count * work[i].rows);
+                for (std::size_t token = 0; token < token_count; ++token)
+                    std::copy_n(output_values + token * total_rows + work[i].output_base, work[i].rows,
+                                results[i].data() + token * work[i].rows);
+            }
             return results;
         } catch (...) {
             return std::nullopt;
@@ -846,12 +1005,22 @@ std::optional<std::vector<std::vector<float>>> VulkanBackend::try_matvec_batch(
     return impl_->matvec_batch(requests, input);
 }
 
+std::optional<std::vector<std::vector<float>>> VulkanBackend::try_matvec_token_batch(
+    std::span<const VulkanMatVecRequest> requests,
+    std::span<const float> token_major_inputs,
+    std::size_t token_count,
+    std::size_t input_width) {
+    return impl_->matvec_token_batch(requests, token_major_inputs, token_count, input_width);
+}
+
 std::optional<std::vector<float>> VulkanBackend::try_swiglu_down(
     const TensorInfo& gate, std::span<const std::byte> gate_weights,
     const TensorInfo& up, std::span<const std::byte> up_weights,
     const TensorInfo& down, std::span<const std::byte> down_weights,
-    std::span<const float> input) {
-    return impl_->swiglu_down(gate, gate_weights, up, up_weights, down, down_weights, input);
+    std::span<const float> token_major_input,
+    std::size_t token_count) {
+    return impl_->swiglu_down(gate, gate_weights, up, up_weights, down, down_weights,
+                              token_major_input, token_count);
 }
 
 } // namespace ynix_ai_engine

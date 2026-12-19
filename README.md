@@ -6,7 +6,7 @@ Engine independente de inferência local, escrita em C++20. O runtime e os kerne
 
 A engine lê GGUF e executa Qwen2/Qwen3 na CPU ou na GPU por Vulkan. O backend GPU inclui kernels GEMV Q4_K/Q6_K, agrupa projeções independentes e pode recorrer à CPU quando uma operação não é suportada ou o cache Vulkan atinge seu limite. O servidor HTTP oferece geração em fluxo SSE.
 
-Na Radeon RX 580, o decode medido foi de 5,71 tokens/s no Qwen3 e 6,99 tokens/s no Qwen2.5 Coder, cerca de 3,5 vezes abaixo da referência local. A v1.0 ainda está em desenvolvimento: validação numérica integral, prefill em lote, fusão de kernels, modo híbrido completo e outros critérios permanecem pendentes. Acompanhe o [roadmap](ROADMAP.md) e o [relatório de desempenho](docs/PERFORMANCE_STATUS.md).
+Na Radeon RX 580, quatro rodadas curtas aquecidas mediram decode médio de 6,14 tokens/s no Qwen3 e 7,73 no Qwen2.5 Coder. O prefill em lote está em validação: benchmarks curtos repetidos e prompts de 551 tokens nos dois modelos preservaram os IDs greedy, sem fallback CPU. A v1.0 permanece incompleta; ainda faltam validação numérica integral, mais benchmarks longos, contextos extensos e outros critérios. Acompanhe o [progresso por etapas](docs/PROGRESS.md), o [roadmap](ROADMAP.md) e o [relatório de desempenho](docs/PERFORMANCE_STATUS.md).
 
 ## 📦 Modelos-alvo
 
@@ -32,7 +32,7 @@ Veja a [referência da CLI](docs/CLI.md) para os demais comandos ou o guia da [A
 
 ## 🧭 Documentação
 
-Abra o [índice da documentação](docs/README.md) para navegar por instalação, CLI, API, modelos, streaming, desempenho e validação. O [roadmap da v1.0](ROADMAP.md) define os critérios de aceite; a [validação numérica](docs/NUMERICAL_VALIDATION.md) registra comparações com a referência e entre os caminhos CPU/GPU.
+Abra o [índice da documentação](docs/README.md) para navegar por instalação, CLI, API, modelos, streaming, desempenho e validação. O [progresso por etapas](docs/PROGRESS.md) resume o estado atual; o [roadmap da v1.0](ROADMAP.md) define os critérios de aceite; a [validação numérica](docs/NUMERICAL_VALIDATION.md) registra comparações com a referência e entre os caminhos CPU/GPU.
 
 ## 🧩 Independência do runtime
 

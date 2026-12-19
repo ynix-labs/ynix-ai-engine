@@ -6,16 +6,18 @@ layout(set = 0, binding = 0, std430) buffer WorkspaceBuffer { float values[]; };
 
 layout(push_constant) uniform Parameters {
     uint intermediate_size;
-    uint unused0;
+    uint token_count;
     uint unused1;
     uint unused2;
 } parameters;
 
 void main() {
     uint index = gl_GlobalInvocationID.x;
-    if (index >= parameters.intermediate_size) return;
-    float gate = values[index];
-    float up = values[parameters.intermediate_size + index];
+    uint token = gl_WorkGroupID.y;
+    if (index >= parameters.intermediate_size || token >= parameters.token_count) return;
+    uint base = token * parameters.intermediate_size * 2u;
+    float gate = values[base + index];
+    float up = values[base + parameters.intermediate_size + index];
     float silu = gate / (1.0 + exp(-gate));
-    values[index] = silu * up;
+    values[base + index] = silu * up;
 }
