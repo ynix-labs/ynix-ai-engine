@@ -16,7 +16,7 @@ O comparador agora solicita `n_probs` igual ao tamanho do vocabulário do GGUF, 
 
 ## Validação do MLP Vulkan fundido
 
-O kernel combinado executa projeções gate/up, SwiGLU e down em uma submissão. Um fixture Q4_K sintético compara a saída com os operadores CPU e passa com tolerância absoluta `2e-4`. Nos modelos completos, oito IDs greedy do Qwen2.5 coincidiram exatamente com a referência depois da mudança. O Qwen3 continua divergindo no terceiro ID como antes; o prefixo produzido pelo Ynix permaneceu estável. A fusão não fecha a validação numérica por camada nem substitui a comparação completa dos logits.
+O kernel combinado executa projeções gate/up, SwiGLU e down em uma submissão e permite quantização diferente por matriz. Fixtures Q4_K uniforme e misto Q4_K/Q6_K comparam a saída com os operadores CPU e passam com tolerância absoluta `2e-4`. Nos modelos completos, oito IDs greedy do Qwen2.5 coincidiram exatamente com a referência depois da mudança. O Qwen3 continua divergindo no terceiro ID como antes; o prefixo produzido pelo Ynix permaneceu estável. A fusão não fecha a validação numérica por camada nem substitui a comparação completa dos logits.
 
 ## 🔬 Procedimento
 

@@ -417,6 +417,29 @@ void test_vulkan_fused_swiglu() {
     const auto expected = ynix_ai_engine::cpu_matvec(down, down_weights, gate_reference);
     for (std::size_t i = 0; i < actual->size(); ++i)
         near((*actual)[i], expected[i], 2e-4f, "fused Vulkan SwiGLU differs from CPU reference");
+
+    std::vector<std::byte> up_q6_weights(rows * 210, std::byte{0});
+    for (std::size_t row = 0; row < rows; ++row) {
+        auto* block = up_q6_weights.data() + row * 210;
+        std::fill(block, block + 128, std::byte{0x11});
+        std::fill(block + 128, block + 192, std::byte{0xaa});
+        std::fill(block + 192, block + 208, std::byte{1});
+        block[208] = std::byte{0};
+        block[209] = std::byte{0x1c}; // d = 1/256; every decoded quant is +1.
+    }
+    const ynix_ai_engine::TensorInfo up_q6{"fused_up_q6", {width, rows}, 14, 0};
+    const auto mixed_actual = backend->try_swiglu_down(
+        gate, gate_weights, up_q6, up_q6_weights, down, down_weights, ones);
+    require(mixed_actual.has_value(), "mixed Q4_K/Q6_K fused SwiGLU path did not execute");
+    auto mixed_up_reference = ynix_ai_engine::cpu_matvec(up_q6, up_q6_weights, ones);
+    auto mixed_gate_reference = ynix_ai_engine::cpu_matvec(gate, gate_weights, ones);
+    ynix_ai_engine::cpu_silu(mixed_gate_reference);
+    for (std::size_t i = 0; i < mixed_gate_reference.size(); ++i)
+        mixed_gate_reference[i] *= mixed_up_reference[i];
+    const auto mixed_expected = ynix_ai_engine::cpu_matvec(down, down_weights, mixed_gate_reference);
+    for (std::size_t i = 0; i < mixed_actual->size(); ++i)
+        near((*mixed_actual)[i], mixed_expected[i], 2e-4f,
+             "mixed Q4_K/Q6_K fused SwiGLU differs from CPU reference");
 }
 
 void test_cpu_load_fp16_subnormals() {

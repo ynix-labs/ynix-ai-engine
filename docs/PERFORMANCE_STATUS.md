@@ -65,6 +65,19 @@ Benchmark da mesma RX 580, shader de 128 lanes, prompt `Oi`, oito tokens greedy 
 
 O resultado reduz em cerca de 25% as chamadas isoladas de GEMV no benchmark e melhora o decode nos dois modelos. Como a amostra é curta, essa taxa ainda requer confirmação com respostas longas; o MLP fundido não fecha a diferença para a referência Vulkan.
 
+### Fusão com quantizações mistas
+
+O MLP fundido agora aceita quantizações diferentes em gate, up e down, incluindo Q4_K e Q6_K. Isso removeu a restrição que deixava metade das camadas no caminho separado. O fixture sintético Q4_K/Q6_K passou, e a geração Qwen2.5 manteve os oito IDs iguais à referência. No Qwen3, a divergência conhecida no terceiro ID permaneceu a mesma.
+
+Nova rodada de cinco execuções no mesmo hardware e condições (primeira execução excluída da média):
+
+| Modelo | Decode com fusão de tipo uniforme | Decode com tipos mistos | Variação | MLPs fundidos por rodada | GEMVs isolados |
+|---|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B | 5,73 tokens/s | 6,05 tokens/s | +5,6% | 576 (antes: 288) | 592 (antes: 880) |
+| Qwen2.5 Coder 3B | 7,36 tokens/s | 7,76 tokens/s | +5,4% | 1.332 (antes: 666) | 1.369 (antes: 2.035) |
+
+Em relação ao caminho original sem fusão, o decode medido subiu de 5,52 para 6,05 tokens/s no Qwen3 e de 6,92 para 7,76 no Qwen2.5. A redução próxima de 49% nas chamadas isoladas de GEMV confirma que as projeções SwiGLU dos alvos agora usam a fusão; ainda faltam respostas longas e medição estatística maior.
+
 ## Verificação do GEMV Vulkan paralelo
 
 Em 19/12/2026, o shader Q4_K/Q6_K foi alterado de uma invocação serial por linha de saída para uma redução cooperativa com 256 lanes por grupo de trabalho. Após regenerar o SPIR-V embutido, o teste de fixture CPU/Vulkan passou na RX 580. Em seguida, cada GGUF gerou oito tokens greedy para `Oi` pela CLI:

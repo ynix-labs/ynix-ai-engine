@@ -372,7 +372,7 @@ struct VulkanBackend::Impl {
             if (gate.dimensions.size() < 2 || up.dimensions.size() < 2 || down.dimensions.size() < 2 ||
                 gate.dimensions[0] != values.size() || up.dimensions[0] != values.size() ||
                 gate.dimensions[1] != up.dimensions[1] || down.dimensions[0] != gate.dimensions[1] ||
-                gate.type != up.type || gate.type != down.type)
+                gate.type == 0 || up.type == 0 || down.type == 0)
                 return std::nullopt;
             std::uint64_t gate_rows{}, up_rows{}, down_rows{};
             if (!rows_of(gate, gate_rows) || !rows_of(up, up_rows) || !rows_of(down, down_rows) ||
@@ -383,10 +383,12 @@ struct VulkanBackend::Impl {
             if (intermediate > UINT32_MAX || input_width > UINT32_MAX ||
                 intermediate > SIZE_MAX / (2 * sizeof(float))) return std::nullopt;
             const auto gate_row_bytes = row_bytes(gate.type, input_width);
+            const auto up_row_bytes = row_bytes(up.type, input_width);
             const auto down_row_bytes = row_bytes(down.type, intermediate);
-            if (gate_row_bytes == 0 || down_row_bytes == 0 || gate_rows > SIZE_MAX / gate_row_bytes ||
+            if (gate_row_bytes == 0 || up_row_bytes == 0 || down_row_bytes == 0 ||
+                gate_rows > SIZE_MAX / gate_row_bytes || up_rows > SIZE_MAX / up_row_bytes ||
                 down_rows > SIZE_MAX / down_row_bytes || gate_rows * gate_row_bytes > gate_bytes.size() ||
-                up_rows * gate_row_bytes > up_bytes.size() || down_rows * down_row_bytes > down_bytes.size())
+                up_rows * up_row_bytes > up_bytes.size() || down_rows * down_row_bytes > down_bytes.size())
                 return std::nullopt;
 
             const VkDeviceSize input_size = values.size_bytes();
@@ -399,7 +401,7 @@ struct VulkanBackend::Impl {
                 return std::nullopt;
 
             auto& gate_buffer = ensure_weights(gate_bytes.data(), gate_bytes.first(gate_rows * gate_row_bytes));
-            auto& up_buffer = ensure_weights(up_bytes.data(), up_bytes.first(up_rows * gate_row_bytes));
+            auto& up_buffer = ensure_weights(up_bytes.data(), up_bytes.first(up_rows * up_row_bytes));
             auto& down_buffer = ensure_weights(down_bytes.data(), down_bytes.first(down_rows * down_row_bytes));
             ensure_host_buffer(input, input_size);
             ensure_host_buffer(output, result_size);
@@ -424,7 +426,7 @@ struct VulkanBackend::Impl {
             };
             set_descriptors(descriptor_sets[0], gate_buffer, gate_rows * gate_row_bytes,
                             input, input_size, temporary, workspace_size);
-            set_descriptors(descriptor_sets[1], up_buffer, up_rows * gate_row_bytes,
+            set_descriptors(descriptor_sets[1], up_buffer, up_rows * up_row_bytes,
                             input, input_size, temporary, workspace_size);
             set_descriptors(descriptor_sets[2], temporary, workspace_size,
                             input, input_size, output, result_size);
@@ -450,7 +452,8 @@ struct VulkanBackend::Impl {
                                         0, 1, &set, 0, nullptr);
                 const std::array<std::uint32_t, 4> parameters{
                     static_cast<std::uint32_t>(input_width), static_cast<std::uint32_t>(intermediate),
-                    gate.type, projection == 0 ? 0u : static_cast<std::uint32_t>(intermediate)};
+                    projection == 0 ? gate.type : up.type,
+                    projection == 0 ? 0u : static_cast<std::uint32_t>(intermediate)};
                 vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                                    0, sizeof(parameters), parameters.data());
                 vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(intermediate), 1, 1);
