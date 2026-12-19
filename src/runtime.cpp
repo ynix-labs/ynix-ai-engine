@@ -775,6 +775,7 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     gpu_fused_mlp_submissions_ = 0;
     gpu_single_matvec_calls_ = 0;
     cpu_matvec_fallbacks_ = 0;
+    if (vulkan_) vulkan_->reset_submission_counters();
     reset();
     const auto prompt_ids = tokenizer_.encode(format_chat_prompt(messages, model_.info()));
     if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
@@ -786,12 +787,15 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     const auto prefill_start = std::chrono::steady_clock::now();
     auto logits = forward_prompt_tokens(prompt_ids);
     const auto decode_start = std::chrono::steady_clock::now();
+    const auto prefill_submissions = vulkan_ ? vulkan_->queue_submission_count() : 0;
+    const auto prefill_fence_waits = vulkan_ ? vulkan_->fence_wait_count() : 0;
 
     GenerationResult result;
     result.prompt_tokens = prompt_ids.size();
     result.prefill_seconds = std::chrono::duration<double>(decode_start - prefill_start).count();
     result.token_ids.reserve(options.max_tokens);
     std::string pending_utf8;
+    std::size_t decode_forward_tokens = 0;
     for (std::size_t generated = 0; generated < options.max_tokens; ++generated) {
         const auto next = detail::choose_token(logits, options, random);
         if (next == tokenizer_.eos_token_id()) {
@@ -808,8 +812,10 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
             if (!safe.empty()) on_token(safe);
             pending_utf8.erase(0, consumed);
         }
-        if (generated + 1 < options.max_tokens)
+        if (generated + 1 < options.max_tokens) {
             logits = forward_token(next, prompt_ids.size() + generated);
+            ++decode_forward_tokens;
+        }
     }
     std::size_t consumed = 0;
     if (on_token && !pending_utf8.empty()) {
@@ -823,6 +829,16 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     result.gpu_fused_mlp_submissions = gpu_fused_mlp_submissions_;
     result.gpu_single_matvec_calls = gpu_single_matvec_calls_;
     result.cpu_matvec_fallbacks = cpu_matvec_fallbacks_;
+    result.decode_forward_tokens = decode_forward_tokens;
+    if (vulkan_) {
+        result.vulkan_queue_submissions = vulkan_->queue_submission_count();
+        result.vulkan_fence_waits = vulkan_->fence_wait_count();
+        result.vulkan_weight_upload_submissions = vulkan_->weight_upload_submission_count();
+        result.prefill_vulkan_queue_submissions = prefill_submissions;
+        result.prefill_vulkan_fence_waits = prefill_fence_waits;
+        result.decode_vulkan_queue_submissions = result.vulkan_queue_submissions - prefill_submissions;
+        result.decode_vulkan_fence_waits = result.vulkan_fence_waits - prefill_fence_waits;
+    }
     return result;
 }
 

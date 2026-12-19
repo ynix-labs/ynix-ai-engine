@@ -61,6 +61,9 @@ struct VulkanBackend::Impl {
     std::size_t resident_weight_bytes{};
     std::size_t current_device_local_bytes{};
     std::size_t peak_device_local_bytes{};
+    std::size_t queue_submissions{};
+    std::size_t fence_waits{};
+    std::size_t weight_upload_submissions{};
     Buffer staging;
     Buffer input;
     Buffer output;
@@ -371,14 +374,17 @@ struct VulkanBackend::Impl {
         check_vk(vkBeginCommandBuffer(command_buffer, &begin), "vkBeginCommandBuffer");
     }
 
-    void submit_commands() {
+    void submit_commands(bool weight_upload = false) {
         check_vk(vkEndCommandBuffer(command_buffer), "vkEndCommandBuffer");
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &command_buffer;
         check_vk(vkResetFences(device, 1, &submit_fence), "vkResetFences");
         check_vk(vkQueueSubmit(queue, 1, &submit, submit_fence), "vkQueueSubmit");
+        ++queue_submissions;
+        if (weight_upload) ++weight_upload_submissions;
         check_vk(vkWaitForFences(device, 1, &submit_fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        ++fence_waits;
     }
 
     Buffer& ensure_weights(const std::byte* key, std::span<const std::byte> bytes) {
@@ -410,7 +416,7 @@ struct VulkanBackend::Impl {
                 begin_commands();
                 VkBufferCopy copy{0, offset, chunk};
                 vkCmdCopyBuffer(command_buffer, staging.handle, buffer.handle, 1, &copy);
-                submit_commands();
+                submit_commands(true);
                 offset += chunk;
             }
             const auto inserted = weight_buffers.emplace(key, buffer).first;
@@ -992,6 +998,16 @@ bool VulkanBackend::memory_budget_extension_supported() const noexcept { return 
 std::size_t VulkanBackend::weight_cache_budget_bytes() const noexcept { return impl_->effective_weight_budget; }
 std::size_t VulkanBackend::cached_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
 std::size_t VulkanBackend::peak_device_local_allocation_bytes() const noexcept { return impl_->peak_device_local_bytes; }
+std::size_t VulkanBackend::queue_submission_count() const noexcept { return impl_->queue_submissions; }
+std::size_t VulkanBackend::fence_wait_count() const noexcept { return impl_->fence_waits; }
+std::size_t VulkanBackend::weight_upload_submission_count() const noexcept {
+    return impl_->weight_upload_submissions;
+}
+void VulkanBackend::reset_submission_counters() noexcept {
+    impl_->queue_submissions = 0;
+    impl_->fence_waits = 0;
+    impl_->weight_upload_submissions = 0;
+}
 
 std::optional<std::vector<float>> VulkanBackend::try_matvec(const TensorInfo& tensor,
                                                             std::span<const std::byte> weights,

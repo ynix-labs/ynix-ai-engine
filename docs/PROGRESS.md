@@ -4,7 +4,7 @@
 
 ## Estado da produção
 
-**Produto:** Ynix AI Engine · **marco ativo:** prefill em lote · **release v1.0:** ainda não atingida.
+**Produto:** Ynix AI Engine · **marco ativo:** reduzir sincronizações no decode e avançar para GEMM real no prefill · **release v1.0:** ainda não atingida.
 
 ```text
 01 GGUF e tokenizer  ━━━  02 Forward e geração  ━━━  03 Vulkan e modo híbrido  ━━━  04 Prefill em lote  ━━━  05 Validação final  ━━━  06 Release v1.0
@@ -19,8 +19,8 @@ As etapas mostram a ordem do trabalho; não representam um percentual agregado. 
 |---|---|---|---|
 | **01 · GGUF, memória e tokenizer** | 🟡 Em andamento | Leitura GGUF v2/v3, mapeamento dos pesos, validação estrutural dos tensores e 69/69 sequências de IDs em uma amostra de tokenizer contra a referência. | Cobertura diferencial integral dos tokenizers reais e validação de todos os limites e casos de memória previstos na aceitação. |
 | **02 · Forward, KV cache e geração** | 🟡 Em andamento | Qwen3 e Qwen2.5 geram respostas na CLI; em `Oi`, as sequências greedy conferidas coincidem com a referência até EOS. O KV cache cresce além da reserva inicial. | Resolver diferenças da distribuição completa de logits, validar mais posições e prompts, templates e terminadores, respostas longas e todos os critérios de sampling. |
-| **03 · Vulkan RX 580 e híbrido** | 🟡 Em andamento | GEMV Q4_K/Q6_K, projeções agrupadas, MLP SwiGLU fundido, orçamento de memória e fallback CPU foram exercitados na RX 580. | Reduzir sincronizações e distância de desempenho para a referência; validar contextos próximos de 4.096 tokens, pressão prolongada e distribuição de camadas por disponibilidade real. |
-| **04 · Prefill em lote** | 🟡 Em validação | Qwen3 e Qwen2.5 processam prefill em blocos de até 128 tokens. Testes Vulkan de projeção e MLP SwiGLU passaram. Um prompt sintético de 130 tokens (blocos 128 + 2) produziu logits finais exatamente iguais ao forward incremental em Qwen2 e Qwen3, com Vulkan e com o backend desabilitado. Em quatro rodadas curtas, as médias aquecidas subiram de 5,82 para 6,65 tokens/s no Qwen3 e de 7,37 para 8,75 no Qwen2.5; IDs greedy repetiram. Nos prompts reais de 551 tokens, Qwen3 preservou oito IDs em 131,13 s/4,26 tokens/s; Qwen2.5 preservou oito IDs em 91,81 s/6,32 tokens/s. Ambos tiveram zero fallback CPU. | Repetir as medições longas, exercitar contextos próximos de 4.096 tokens e observar memória sob pressão. As medições atuais são amostras locais; ainda não autorizam tratar a mudança como release estável. |
+| **03 · Vulkan RX 580 e híbrido** | 🟡 Em andamento | GEMV Q4_K/Q6_K, projeções agrupadas, MLP SwiGLU fundido, orçamento de memória e fallback CPU foram exercitados na RX 580. Contadores agora separam submissões e esperas de fence no prefill e decode. | Reduzir sincronizações e distância de desempenho para a referência; manter ativações/KV cache no dispositivo; validar contextos próximos de 4.096 tokens, pressão prolongada e distribuição de camadas por disponibilidade real. |
+| **04 · Prefill em lote** | 🟡 Em validação | Qwen3 e Qwen2.5 processam prefill em blocos de até 128 tokens. Testes Vulkan de projeção e MLP SwiGLU passaram. Um prompt sintético de 130 tokens (blocos 128 + 2) produziu logits finais exatamente iguais ao forward incremental em Qwen2 e Qwen3, com Vulkan e com o backend desabilitado. Em quatro rodadas curtas, as médias aquecidas subiram de 5,82 para 6,65 tokens/s no Qwen3 e de 7,37 para 8,75 no Qwen2.5; IDs greedy repetiram. Nos prompts reais de 551 tokens, Qwen3 preservou oito IDs em 131,13 s/4,26 tokens/s; Qwen2.5 preservou oito IDs em 91,81 s/6,32 tokens/s. Ambos tiveram zero fallback CPU. O lote atual ainda repete GEMV por token e não reutiliza cada bloco de pesos como faria um GEMM tiled. | Implementar GEMM quantizado com reutilização de pesos; repetir as medições longas, exercitar contextos próximos de 4.096 tokens e observar memória sob pressão. As medições atuais são amostras locais; ainda não autorizam tratar a mudança como release estável. |
 | **05 · Testes, referência e documentação** | 🟡 Em andamento | Build Release e `ctest` passaram após os kernels de token em lote; o roadmap e os relatórios registram resultados e limitações. | Ampliar testes automatizados e fechar a validação numérica por camadas, mais contextos e prompts reproduzíveis. |
 | **06 · API e release v1.0** | ⬜ Pendente | CLI, servidor HTTP e SSE já existem. | Fechar todos os critérios de aceite do roadmap, validar API e streaming nos modelos-alvo, build reproduzível, benchmarks longos e documentação de entrega. |
 
@@ -34,10 +34,12 @@ Os testes sintéticos comparam as saídas do GEMV de vários tokens com chamadas
 
 ## Próximos marcos
 
-1. Repetir benchmarks de prompts longos e registrar média, variação, IDs e memória.
-2. Exercitar contextos próximos de 4.096 tokens e fallback sob orçamento Vulkan restrito.
-3. Continuar a comparação de logits e estados intermediários com prompts e posições alinhados.
-4. Atualizar os critérios do [roadmap](../ROADMAP.md) somente quando houver evidência suficiente.
+1. Manter ativação, KV cache e resultados intermediários no device e reduzir o decode de 109 esperas Vulkan por passo para uma sincronização no fim do forward, quando a execução integral couber na GPU.
+2. Implementar GEMM tiled para Q4_K/Q6_K no prefill; o lote existente agrupa dispatches GEMV, mas ainda lê os pesos por token.
+3. Fazer KV cache e atenção causal Vulkan sem transferências host↔device entre Q/K/V e O.
+4. Medir fusões de residual/RMSNorm/RoPE depois de estabilizar as dependências e barreiras entre kernels.
+5. Repetir benchmarks de prompts longos, exercitar contextos próximos de 4.096 tokens e continuar a comparação de logits/estados por camada.
+6. Atualizar os critérios do [roadmap](../ROADMAP.md) somente quando houver evidência suficiente.
 
 ## Histórico recente
 

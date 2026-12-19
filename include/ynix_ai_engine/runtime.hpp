@@ -61,6 +61,14 @@ struct GenerationResult {
     std::size_t gpu_fused_mlp_submissions{};
     std::size_t gpu_single_matvec_calls{};
     std::size_t cpu_matvec_fallbacks{};
+    std::size_t vulkan_queue_submissions{};
+    std::size_t vulkan_fence_waits{};
+    std::size_t vulkan_weight_upload_submissions{};
+    std::size_t prefill_vulkan_queue_submissions{};
+    std::size_t prefill_vulkan_fence_waits{};
+    std::size_t decode_vulkan_queue_submissions{};
+    std::size_t decode_vulkan_fence_waits{};
+    std::size_t decode_forward_tokens{};
 };
 
 std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const GgufInfo& model);

@@ -245,7 +245,15 @@ int run(int argc, char** argv) {
                           << "  Vulkan batch submissions: " << result.gpu_batch_submissions << '\n'
                           << "  Fused Vulkan MLP submissions: " << result.gpu_fused_mlp_submissions << '\n'
                           << "  Vulkan single matvec calls: " << result.gpu_single_matvec_calls << '\n'
-                          << "  CPU matvec fallbacks: " << result.cpu_matvec_fallbacks;
+                          << "  CPU matvec fallbacks: " << result.cpu_matvec_fallbacks << '\n'
+                          << "  Vulkan queue submissions: " << result.vulkan_queue_submissions << '\n'
+                          << "  Vulkan fence waits: " << result.vulkan_fence_waits << '\n'
+                          << "  Vulkan weight-upload submissions: " << result.vulkan_weight_upload_submissions << '\n'
+                          << "  Prefill queue submissions / waits: " << result.prefill_vulkan_queue_submissions
+                          << " / " << result.prefill_vulkan_fence_waits << '\n'
+                          << "  Decode forward steps: " << result.decode_forward_tokens << '\n'
+                          << "  Decode queue submissions / waits: " << result.decode_vulkan_queue_submissions
+                          << " / " << result.decode_vulkan_fence_waits;
             }
             std::cout << '\n';
         } catch (const std::exception& error) {
@@ -276,7 +284,9 @@ int run(int argc, char** argv) {
                 std::cout << "Configured Vulkan weight-cache limit: "
                           << gpu_memory_limit_bytes(argc, argv, 6) / (1024 * 1024) << " MiB\n";
             std::cout << "Run\tPrompt tokens/s\tDecode tokens/s\tPrompt seconds\tDecode seconds"
-                         "\tVulkan batches\tFused MLP\tVulkan singles\tCPU fallbacks\n";
+                         "\tVulkan batches\tFused MLP\tVulkan singles\tCPU fallbacks"
+                         "\tPrefill submits\tPrefill waits\tDecode submits\tDecode waits"
+                         "\tDecode steps\tWeight uploads\n";
             for (std::size_t run_index = 0; run_index < runs; ++run_index) {
                 const auto result = runtime.generate({{"user", argv[3]}}, options);
                 if (run_index == 0) expected_ids = result.token_ids;
@@ -293,7 +303,13 @@ int run(int argc, char** argv) {
                           << result.prefill_seconds << '\t' << result.decode_seconds << '\t'
                           << result.gpu_batch_submissions << '\t' << result.gpu_fused_mlp_submissions << '\t'
                           << result.gpu_single_matvec_calls << '\t'
-                          << result.cpu_matvec_fallbacks << '\n';
+                          << result.cpu_matvec_fallbacks << '\t'
+                          << result.prefill_vulkan_queue_submissions << '\t'
+                          << result.prefill_vulkan_fence_waits << '\t'
+                          << result.decode_vulkan_queue_submissions << '\t'
+                          << result.decode_vulkan_fence_waits << '\t'
+                          << result.decode_forward_tokens << '\t'
+                          << result.vulkan_weight_upload_submissions << '\n';
                 if (run_index == 0) std::cout << "Sample response: " << result.text << '\n';
             }
 

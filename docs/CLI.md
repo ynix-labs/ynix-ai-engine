@@ -32,6 +32,8 @@ $engine = '.\build\Ynix AI Engine.exe'
 
 `benchmark` recebe o modelo, o prompt, o limite de tokens e a quantidade de repetições. Mantém um runtime carregado, usa amostragem greedy e interrompe com erro se os IDs variarem entre repetições. O limite de repetições é 100.
 
+Cada rodada também separa submissões Vulkan e esperas de fence do prefill e do decode. `Decode steps` conta os forwards incrementais; divida `Decode waits` por esse valor para ver a média de esperas por token. `Weight uploads` contabiliza submissões usadas para carregar pesos no cache Vulkan. A primeira rodada pode incluir essas cópias e aquecimento, por isso o benchmark também apresenta a média sustentada sem a primeira rodada.
+
 `--gpu-memory-limit-mib` também pode ser usado no benchmark para repetir medições com fallback por falta de espaço no cache de pesos. Informe primeiro o limite de tokens e o número de repetições, depois a opção.
 
 Ao final, `benchmark` também informa o pico de working set e de memória privada do processo, o peso residente no cache Vulkan e o pico das alocações device-local feitas pelo engine. A métrica Vulkan conta as alocações `VkDeviceMemory` da própria engine e não inclui outros processos nem mostra a ocupação total da placa.

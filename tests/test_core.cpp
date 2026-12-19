@@ -315,6 +315,10 @@ void test_vulkan_quantized_matvec() {
         }
         const auto actual = backend->try_matvec(tensor, weights, input);
         require(actual.has_value(), "Vulkan quantized GEMV did not execute");
+        require(backend->queue_submission_count() == backend->fence_wait_count(),
+                "Vulkan submission and fence-wait counters diverged");
+        require(backend->weight_upload_submission_count() <= backend->queue_submission_count(),
+                "Vulkan weight-upload counter exceeds total submissions");
         require(actual->size() == expected.size(), "Vulkan quantized GEMV returned wrong width");
         const float tolerance = type == 12 ? 2e-3f : type == 8 || type == 13 ? 2e-3f : 5e-4f;
         for (std::size_t i = 0; i < rows; ++i) {
@@ -1057,6 +1061,8 @@ void test_generation_stops_on_eos_and_respects_token_limit() {
         require(result.finish_reason == "length", "generation did not report max-token termination");
         require(result.token_ids == std::vector<std::uint32_t>{'a', 'a', 'a'},
                 "generation did not stop at the configured token limit");
+        require(result.decode_forward_tokens == 2,
+                "decode-forward counter does not match the incremental steps for a length-limited response");
         require(result.text == "aaa" && streamed == "aaa",
                 "generation text or token callback differs from generated IDs");
 

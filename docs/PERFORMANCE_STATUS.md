@@ -227,3 +227,23 @@ As amostras curtas repetidas sugerem melhora no prefill, e os prompts longos con
 ## 🔗 Navegação
 
 [CLI e benchmark](CLI.md) · [API HTTP](API.md) · [Respostas em fluxo](STREAMING.md) · [Roadmap](../ROADMAP.md) · [Índice](README.md)
+
+### Contadores reais de submissão e fence — 19/12/2026
+
+O backend agora contabiliza submissões de fila Vulkan e esperas bem-sucedidas de fence, separando prefill de decode. Na RX 580, rodei `benchmark <modelo> Oi 8 2` em cada modelo-alvo. A primeira execução carrega os pesos; a segunda usa o cache aquecido:
+
+| Modelo | Prefill aquecido: envios/esperas | Decode: envios/esperas | Passos de decode | Esperas por passo | Uploads de pesos na rodada fria | Decode aquecido |
+|---|---:|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | 109/109 | 763/763 | 7 | 109 | 290 | 6,13 tokens/s |
+| Qwen2.5 Coder 3B Q4_K_M | 109/109 | 763/763 | 7 | 109 | 286 | 7,68 tokens/s |
+
+As sequências greedy repetiram nos dois modelos e houve zero fallback CPU. O limite de oito tokens terminou após sete forwards incrementais porque a resposta encerrou por EOS. As 109 esperas por passo mostram que a execução atual ainda aguarda a GPU depois de muitas projeções; o objetivo de uma espera ao fim do forward ainda não foi alcançado. A execução fria inclui submissões para cópia de pesos (contabilizadas separadamente), portanto as taxas sustentadas usam a segunda rodada.
+
+#### Ordem técnica derivada das medições
+
+1. **Decode sem retorno à CPU entre projeções:** manter ativações intermediárias no dispositivo, encadear kernels com barreiras de memória dentro do command buffer e ler logits apenas ao final do forward. A redução deve ser medida em esperas por passo, além de tokens/s.
+2. **GEMM quantizado de verdade no prefill:** a implementação atual agrupa dispatches GEMV de tokens, mas ainda relê as linhas de peso por token. Implementar e validar GEMM tiled para `Q4_K`/`Q6_K`, reutilizando cada tile de peso entre vários tokens.
+3. **KV cache e atenção causal Vulkan:** alocar K/V no dispositivo e executar RoPE, QK-Norm quando aplicável, softmax e soma ponderada em GPU, evitando cópias host↔device no caminho Q/K/V até O.
+4. **Fusão de operações auxiliares:** avaliar `residual + RMSNorm` e RoPE fundidos ou encadeados, preservando barreiras e comparações numéricas.
+
+Esses passos dependem uns dos outros: eliminar a espera após cada projeção requer que o próximo operador consuma os dados no dispositivo; mover apenas a fence sem essa residência não remove a transferência do resultado à CPU. A validação deve continuar comparando logits/IDs com a linha de base, e os quatro itens permanecem em andamento.

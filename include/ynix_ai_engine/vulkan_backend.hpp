@@ -33,6 +33,10 @@ public:
     std::size_t weight_cache_budget_bytes() const noexcept;
     std::size_t cached_weight_bytes() const noexcept;
     std::size_t peak_device_local_allocation_bytes() const noexcept;
+    std::size_t queue_submission_count() const noexcept;
+    std::size_t fence_wait_count() const noexcept;
+    std::size_t weight_upload_submission_count() const noexcept;
+    void reset_submission_counters() noexcept;
 
     // Returns no value for unsupported tensor types or an allocation failure;
     // callers can then use the CPU implementation.
