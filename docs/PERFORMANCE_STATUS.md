@@ -248,19 +248,19 @@ As sequências greedy repetiram nos dois modelos e houve zero fallback CPU. O li
 
 Esses passos dependem uns dos outros: eliminar a espera após cada projeção requer que o próximo operador consuma os dados no dispositivo; mover apenas a fence sem essa residência não remove a transferência do resultado à CPU. A validação deve continuar comparando logits/IDs com a linha de base, e os quatro itens permanecem em andamento.
 
-### GEMV Vulkan em tiles de quatro tokens — comparação A/B — 19/12/2026
+### Dimensionamento do tile GEMV no prefill — 19/12/2026
 
-O shader do prefill agora calcula até quatro tokens por grupo de trabalho. Para cada linha da matriz, cada lane decodifica um peso quantizado e o reutiliza nas ativações dos quatro tokens. O último tile mascara tokens ausentes. Esse kernel tiled é o primeiro passo de reutilização de pesos; ainda não é um GEMM geral com tiling multidimensional de saída.
+O shader do prefill calcula até oito tokens por grupo de trabalho. Para cada linha da matriz, cada lane decodifica um peso quantizado e o reutiliza nas ativações dos oito tokens; o último tile mascara tokens ausentes. O teste Vulkan usa 17 tokens para cobrir dois tiles e a cauda parcial. Esse kernel reutiliza pesos dentro de uma linha de saída, mas ainda não implementa tiling multidimensional de GEMM.
 
-Build Release e `ctest` passaram na RX 580. Os testes comparam os resultados tiled com GEMV individual para F16, F32, Q8_0, Q4_K, Q5_K, Q6_K e tipos escalares aceitos; o caso de nove tokens cobre dois tiles cheios e uma cauda de um token. A comparação A/B do prompt de 551 tokens registrou melhora aquecida de 10,5% no Qwen3 e 6,0% no Qwen2.5, com IDs repetíveis dentro de cada revisão e sem fallback CPU. O decode não mudou de forma mensurável nessa amostra. A tabela detalhada e as limitações da ordem das execuções estão acima.
+Build Release e `ctest` passaram na RX 580, também com o backend Vulkan desabilitado. Os testes comparam os resultados tiled com GEMV individual para F16, F32, Q8_0, Q4_K, Q5_K, Q6_K e os demais tipos escalares aceitos.
 
-Comparei a revisão anterior ao tile (`3b86700`) com a revisão tiled atual (`fbad18c`) na mesma RX 580, com o mesmo build Release MinGW, prompt de 551 tokens, quatro tokens de saída e duas rodadas por modelo. Cada processo foi executado separadamente; a primeira rodada inclui cópia dos pesos e a segunda usa os pesos residentes:
+Comparei tiles de quatro e oito tokens na mesma RX 580, com o mesmo build Release MinGW e três rodadas aquecidas por processo:
 
-| Modelo | Prefill frio: antigo → tiled | Prefill aquecido: antigo → tiled | Ganho aquecido | Decode aquecido: antigo → tiled | Esperas prefill/decode | Fallback CPU |
-|---|---:|---:|---:|---:|---:|---:|
-| Huihui Qwen3 4B Q4_K_M | 130,88 → 119,21 s | 120,99 → 108,28 s | 10,5% | 4,02 → 4,00 tokens/s | 397/327 por versão | 0 |
-| Qwen2.5 Coder 3B Q4_K_M | 92,39 → 87,88 s | 84,18 → 79,14 s | 6,0% | 6,96 → 6,87 tokens/s | 397/327 por versão | 0 |
+| Modelo | Prefill curto tile 4 → 8 | Prefill longo aquecido tile 4 → 8 | Esperas por geração | Fallback CPU |
+|---|---:|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | 7,57 → 7,71 tokens/s (+1,9%) | 108,28 → 106,22 s (+1,9%) | sem alteração | 0 |
+| Qwen2.5 Coder 3B Q4_K_M | 9,26 → 9,28 tokens/s (+0,2%) | 79,14 → 78,62 s (+0,7%) | sem alteração | 0 |
 
-Os IDs greedy repetiram nas duas rodadas dentro de cada versão, e a comparação direta da CLI confirmou igualdade entre as versões nos dois modelos: Qwen3 `28867 3070 16 24`; Qwen2.5 `28867 63527 220 16`. Houve zero fallback CPU. As esperas e submissões foram idênticas entre as versões: 397 no prefill aquecido e 327 no decode, confirmando que o tile reduz o tempo de prefill sem alterar a quantidade de sincronizações ou acelerar o decode. As diferenças observadas no prefill aquecido foram 12,71 s (10,5%) no Qwen3 e 5,04 s (6,0%) no Qwen2.5. Cada versão foi medida em processo independente; modelo, prompt, configuração de build, hardware e repetições foram os mesmos, mas a ordem e a variação térmica da GPU ainda podem influenciar os resultados.
+As rodadas curtas repetiram IDs greedy; respostas e contadores de submissões/esperas foram iguais. O decode não mudou de forma consistente. O ganho de tile 8 sobre tile 4 foi pequeno, mas positivo nos dois prompts longos medidos.
 
-O shader ainda usa uma fence por grupo de projeções, e o KV cache/atenção continuam na CPU. Portanto esta mudança não reduz as 109 esperas por passo de decode observadas na linha de base. O GEMM tiled geral e a residência integral do decode permanecem abertos.
+Também experimentei tile 16. Em três rodadas curtas, o prefill caiu de 7,71 para 5,90 tokens/s no Qwen3 e de 9,28 para 6,89 no Qwen2.5 comparado com tile 8. Esse tamanho foi descartado por regressão observada, compatível com pressão de registradores/ocupação. Tile 8 permanece como configuração atual. O shader ainda sincroniza depois de grupos de projeções, e KV cache/atenção continuam na CPU; reduzir esperas no decode e implementar GEMM multidimensional permanecem abertos.

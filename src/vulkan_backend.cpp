@@ -952,7 +952,7 @@ struct VulkanBackend::Impl {
                     static_cast<std::uint32_t>(item.tensor->type), static_cast<std::uint32_t>(item.output_base),
                     static_cast<std::uint32_t>(total_rows), static_cast<std::uint32_t>(token_count), 0,
                     static_cast<std::uint32_t>(input_width) | 0x80000000u};
-                const auto token_tiles = (token_count + 3) / 4;
+                const auto token_tiles = (token_count + 7) / 8;
                 const auto max_tiles_per_dispatch = static_cast<std::size_t>(properties.limits.maxComputeWorkGroupCount[1]);
                 for (std::size_t first_tile = 0; first_tile < token_tiles; first_tile += max_tiles_per_dispatch) {
                     auto tile_parameters = parameters;
