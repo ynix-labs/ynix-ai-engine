@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -210,11 +211,14 @@ struct MatVecPlan {
     std::size_t blocks_per_row{};
     std::size_t block_bytes{};
     std::vector<Q8KBlock> q8k_input;
+    std::shared_ptr<const std::vector<Q8KBlock>> shared_q8k_input;
     std::vector<float> output;
 };
 
 MatVecPlan prepare_matvec(const TensorInfo& tensor, std::span<const std::byte> weights,
-                          std::span<const float> input) {
+                          std::span<const float> input,
+                          std::shared_ptr<const std::vector<Q8KBlock>> shared_q8k_input = {},
+                          bool share_q8k_input = false) {
     if (tensor.dimensions.size() < 2)
         throw std::invalid_argument("matvec exige tensor com dimensoes [K, M]: " + tensor.name);
     if (tensor.dimensions[0] > std::numeric_limits<std::size_t>::max())
@@ -260,10 +264,23 @@ MatVecPlan prepare_matvec(const TensorInfo& tensor, std::span<const std::byte> w
     if (plan.bytes_per_row != 0 && plan.rows > weights.size() / plan.bytes_per_row)
         throw std::invalid_argument("buffer de pesos menor que o tensor: " + tensor.name);
     if (tensor.type == 12) {
-        plan.q8k_input.resize(plan.blocks_per_row);
-        for (std::size_t block = 0; block < plan.blocks_per_row; ++block) {
-            const auto input_block = std::span<const float, 256>(input.data() + block * 256, 256);
-            plan.q8k_input[block] = quantize_q8_k(input_block);
+        if (shared_q8k_input && shared_q8k_input->size() != plan.blocks_per_row)
+            throw std::invalid_argument("bloco Q8_K compartilhado tem largura incompatível");
+        if (shared_q8k_input) {
+            plan.shared_q8k_input = std::move(shared_q8k_input);
+        } else if (share_q8k_input) {
+            auto quantized = std::make_shared<std::vector<Q8KBlock>>(plan.blocks_per_row);
+            for (std::size_t block = 0; block < plan.blocks_per_row; ++block) {
+                const auto input_block = std::span<const float, 256>(input.data() + block * 256, 256);
+                (*quantized)[block] = quantize_q8_k(input_block);
+            }
+            plan.shared_q8k_input = std::move(quantized);
+        } else {
+            plan.q8k_input.resize(plan.blocks_per_row);
+            for (std::size_t block = 0; block < plan.blocks_per_row; ++block) {
+                const auto input_block = std::span<const float, 256>(input.data() + block * 256, 256);
+                plan.q8k_input[block] = quantize_q8_k(input_block);
+            }
         }
     }
     plan.output.resize(plan.rows);
@@ -280,7 +297,9 @@ float calculate_matvec_row(const MatVecPlan& plan, std::size_t row) {
             const auto quant_block = plan.weights.subspan(offset, plan.block_bytes);
             if (plan.tensor->type == 12) {
                 const auto fixed_block = std::span<const std::byte, 144>(quant_block.data(), 144);
-                sum += dot_q4_k_q8_k(fixed_block, plan.q8k_input[block]);
+                const auto& activation_block = plan.shared_q8k_input
+                    ? (*plan.shared_q8k_input)[block] : plan.q8k_input[block];
+                sum += dot_q4_k_q8_k(fixed_block, activation_block);
                 continue;
             } else if (plan.tensor->type == 13) dequantize_q5_k(quant_block, decoded);
             else dequantize_q6_k(quant_block, decoded);
@@ -331,9 +350,11 @@ std::vector<std::vector<float>> cpu_matvec_batch(std::span<const CpuMatVecReques
     row_offsets.reserve(requests.size() + 1);
     row_offsets.push_back(0);
     std::size_t total_rows = 0;
+    std::shared_ptr<const std::vector<Q8KBlock>> shared_q8k_input;
     for (const auto& request : requests) {
         if (!request.tensor) throw std::invalid_argument("requisicao de matvec sem tensor");
-        auto plan = prepare_matvec(*request.tensor, request.weights, input);
+        auto plan = prepare_matvec(*request.tensor, request.weights, input, shared_q8k_input, true);
+        if (!shared_q8k_input) shared_q8k_input = plan.shared_q8k_input;
         if (plan.rows > std::numeric_limits<std::size_t>::max() - total_rows)
             throw std::invalid_argument("quantidade de linhas de matvec em lote excede limite");
         total_rows += plan.rows;

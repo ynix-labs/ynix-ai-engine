@@ -48,6 +48,19 @@ Comparei quatro rodadas no mesmo computador, com o mesmo build Release, mesmo pr
 
 O benchmark atual contou 4.554 e 10.373 operações de matvec CPU por geração, respectivamente. Os ganhos são das médias de três rodadas aquecidas e podem variar com carga do sistema; não representam uma aceleração equivalente no caminho Vulkan integral. No modo Vulkan automático, quatro rodadas mantiveram 9/11 IDs repetíveis e mediram 5,33/6,73 tokens/s, valores próximos às amostras anteriores.
 
+### Reuso da ativação Q8_K em lotes CPU
+
+As projeções Q4_K de um mesmo lote recebem a mesma ativação. O fallback CPU agora quantiza essa ativação para Q8_K uma vez e compartilha o resultado imutável entre as projeções, em vez de reconstruir os mesmos blocos para Q, K, V ou para gate/up. O cálculo inteiro de cada produto escalar não mudou. Build Release e `ctest` passaram.
+
+Com Vulkan desativado por `VK_ICD_FILENAMES`, cinco rodadas aquecidas do benchmark, prompt `Oi` e limite de 16 tokens, mediram 2,94 tokens/s de decode no Qwen3 4B e 3,48 no Qwen2.5 Coder. As médias anteriores eram 2,86 e 3,43 tokens/s; a diferença é pequena e não confirma ganho de desempenho. As cinco rodadas repetiram a mesma saída até EOS. A geração direta repetiu estes IDs:
+
+| Modelo | IDs gerados no caminho CPU |
+|---|---|
+| Huihui Qwen3 4B | `81096 0 26525 232 45674 39486 30 26525 232` |
+| Qwen2.5 Coder 3B | `42719 1953 0 45674 1133 704 86059 277 24709 73158 30` |
+
+Os IDs coincidem com as sequências de referência previamente validadas até EOS. A mudança elimina quantizações e armazenamento temporário repetidos; ainda é necessário medir mais repetições sob carga controlada para quantificar seu efeito no tempo total.
+
 ### Pico de memória no benchmark — 19/12/2026
 
 O comando `benchmark` agora informa o pico de working set do processo, o pico de memória privada comprometida e o pico de alocações device-local feitas pelo próprio backend Vulkan. Os valores vêm das contagens de memória do Windows e dos tamanhos reais de `VkDeviceMemory` alocados pelo backend, respectivamente.
