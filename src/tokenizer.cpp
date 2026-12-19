@@ -211,7 +211,7 @@ GgufTokenizer::GgufTokenizer(const GgufInfo& model) {
     tokens_ = *token_array;
     const auto* pre_value = model.find_metadata("tokenizer.ggml.pre");
     const auto* pre = pre_value ? std::get_if<std::string>(pre_value) : nullptr;
-    qwen2_pretokenizer_ = pre && *pre == "qwen2";
+    qwen2_pretokenizer_ = pre && (*pre == "qwen2" || *pre == "qwen35");
     token_ids_.reserve(tokens_.size());
     special_.assign(tokens_.size(), false);
 

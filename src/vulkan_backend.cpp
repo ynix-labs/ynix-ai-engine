@@ -323,16 +323,20 @@ struct VulkanBackend::Impl {
     std::optional<std::vector<float>> matvec(const TensorInfo& tensor,
                                              std::span<const std::byte> bytes,
                                              std::span<const float> values) {
-        if (tensor.type != 12 && tensor.type != 14) return std::nullopt;
+        if (tensor.type != 0 && tensor.type != 1 && tensor.type != 8 && tensor.type != 12 &&
+            tensor.type != 13 && tensor.type != 14 && tensor.type != 30) return std::nullopt;
         if (tensor.dimensions.size() < 2) return std::nullopt;
         const auto width = static_cast<std::size_t>(tensor.dimensions[0]);
         std::uint64_t row_count64 = 1;
         for (std::size_t i = 1; i < tensor.dimensions.size(); ++i) row_count64 *= tensor.dimensions[i];
-        if (width == 0 || width != values.size() || width % 256 != 0 || row_count64 > UINT32_MAX)
+        const auto block_width = tensor.type == 8 ? std::size_t{32} :
+            (tensor.type == 0 || tensor.type == 1 || tensor.type == 30) ? std::size_t{1} : std::size_t{256};
+        if (width == 0 || width != values.size() || width % block_width != 0 || row_count64 > UINT32_MAX)
             return std::nullopt;
         const auto rows = static_cast<std::size_t>(row_count64);
-        const auto block_bytes = tensor.type == 12 ? std::size_t{144} : std::size_t{210};
-        const auto row_bytes = width / 256 * block_bytes;
+        const auto row_bytes = tensor.type == 0 ? width * 4 :
+            (tensor.type == 1 || tensor.type == 30) ? width * 2 :
+            width / block_width * (tensor.type == 8 ? 34 : tensor.type == 12 ? 144 : tensor.type == 13 ? 176 : tensor.type == 14 ? 210 : 0);
         if (row_bytes == 0 || rows > bytes.size() / row_bytes) return std::nullopt;
         try {
             auto& weight_buffer = ensure_weights(bytes.data(), bytes.first(rows * row_bytes));
@@ -441,10 +445,13 @@ struct VulkanBackend::Impl {
             for (const auto& request : requests) {
                 if (!request.tensor) return std::nullopt;
                 const auto& tensor = *request.tensor;
-                if ((tensor.type != 12 && tensor.type != 14) || tensor.dimensions.size() < 2 ||
+                if ((tensor.type != 0 && tensor.type != 1 && tensor.type != 8 && tensor.type != 12 &&
+                     tensor.type != 13 && tensor.type != 14 && tensor.type != 30) || tensor.dimensions.size() < 2 ||
                     tensor.dimensions[0] > std::numeric_limits<std::size_t>::max()) return std::nullopt;
                 const auto width = static_cast<std::size_t>(tensor.dimensions[0]);
-                if (width == 0 || width != values.size() || width % 256 != 0) return std::nullopt;
+                const auto block_width = tensor.type == 8 ? std::size_t{32} :
+                    (tensor.type == 0 || tensor.type == 1 || tensor.type == 30) ? std::size_t{1} : std::size_t{256};
+                if (width == 0 || width != values.size() || width % block_width != 0) return std::nullopt;
 
                 std::uint64_t rows64 = 1;
                 for (std::size_t i = 1; i < tensor.dimensions.size(); ++i) {
@@ -455,9 +462,10 @@ struct VulkanBackend::Impl {
                 if (rows64 == 0 || rows64 > UINT32_MAX || rows64 > properties.limits.maxComputeWorkGroupCount[0] ||
                     rows64 > std::numeric_limits<std::size_t>::max()) return std::nullopt;
                 const auto rows = static_cast<std::size_t>(rows64);
-                const auto block_bytes = tensor.type == 12 ? std::size_t{144} : std::size_t{210};
-                if (width / 256 > std::numeric_limits<std::size_t>::max() / block_bytes) return std::nullopt;
-                const auto row_bytes = width / 256 * block_bytes;
+                const auto row_bytes = tensor.type == 0 ? width * 4 :
+                    (tensor.type == 1 || tensor.type == 30) ? width * 2 :
+                    width / block_width * (tensor.type == 8 ? 34 : tensor.type == 12 ? 144 : tensor.type == 13 ? 176 : tensor.type == 14 ? 210 : 0);
+                if (row_bytes == 0) return std::nullopt;
                 if (rows > std::numeric_limits<std::size_t>::max() / row_bytes ||
                     rows * row_bytes > request.weights.size() || rows * row_bytes > max_range ||
                     rows > std::numeric_limits<std::size_t>::max() - total_rows) return std::nullopt;

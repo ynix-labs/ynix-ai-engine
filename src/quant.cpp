@@ -71,6 +71,30 @@ void dequantize_q4_k(std::span<const std::byte> block, std::span<float, 256> out
     }
 }
 
+void dequantize_q5_k(std::span<const std::byte> block, std::span<float, 256> output) {
+    if (block.size() < 176) throw std::invalid_argument("Q5_K block precisa ter 176 bytes");
+    const float d = read_fp16(block, 0);
+    const float dmin = read_fp16(block, 2);
+    const auto* scales = block.data() + 4;
+    const auto* high = block.data() + 16;
+    const auto* low = block.data() + 48;
+    for (int group = 0; group < 8; ++group) {
+        std::uint8_t scale{}, minimum{};
+        scale_min_k4(scales, group, scale, minimum);
+        const int chunk = group / 2;
+        const bool upper = (group & 1) != 0;
+        const auto high_mask = static_cast<std::uint8_t>(1u << (chunk * 2 + (upper ? 1 : 0)));
+        const float ds = d * scale;
+        const float dm = dmin * minimum;
+        for (int i = 0; i < 32; ++i) {
+            const auto packed = u8(low[chunk * 32 + i]);
+            const auto q4 = upper ? packed >> 4 : packed & 0x0f;
+            const auto q5 = q4 + ((u8(high[i]) & high_mask) ? 16 : 0);
+            output[group * 32 + i] = ds * q5 - dm;
+        }
+    }
+}
+
 void dequantize_q6_k(std::span<const std::byte> block, std::span<float, 256> output) {
     if (block.size() < 210) throw std::invalid_argument("Q6_K block precisa ter 210 bytes");
     const auto* ql = block.data();
@@ -95,6 +119,12 @@ void dequantize_q6_k(std::span<const std::byte> block, std::span<float, 256> out
             output[out_base + 96 + i] = d * i8(scales[scale_base + scale_group + 6]) * q4;
         }
     }
+}
+
+void dequantize_q8_0(std::span<const std::byte> block, std::span<float, 32> output) {
+    if (block.size() < 34) throw std::invalid_argument("Q8_0 block precisa ter 34 bytes");
+    const float d = read_fp16(block, 0);
+    for (int i = 0; i < 32; ++i) output[i] = d * i8(block[2 + i]);
 }
 
 } // namespace ynix_ai_engine

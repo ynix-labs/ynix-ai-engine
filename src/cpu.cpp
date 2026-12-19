@@ -123,6 +123,10 @@ float half_to_float(std::uint16_t bits) {
     return std::bit_cast<float>(value);
 }
 
+float bfloat16_to_float(std::uint16_t bits) {
+    return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16);
+}
+
 } // namespace
 
 std::size_t cpu_worker_count() { return cpu_executor().worker_count(); }
@@ -145,13 +149,18 @@ std::vector<float> cpu_matvec(const TensorInfo& tensor,
     std::size_t bytes_per_row{};
     std::size_t blocks_per_row{};
     std::size_t block_bytes{};
-    if (tensor.type == 12 || tensor.type == 14) {
+    if (tensor.type == 12 || tensor.type == 13 || tensor.type == 14) {
         if (width % 256 != 0)
-            throw std::invalid_argument("K precisa ser multiplo de 256 para Q4_K/Q6_K: " + tensor.name);
-        block_bytes = tensor.type == 12 ? 144 : 210;
+            throw std::invalid_argument("K precisa ser multiplo de 256 para Q4_K/Q5_K/Q6_K: " + tensor.name);
+        block_bytes = tensor.type == 12 ? 144 : tensor.type == 13 ? 176 : 210;
         blocks_per_row = static_cast<std::size_t>(width / 256);
         bytes_per_row = blocks_per_row * block_bytes;
-    } else if (tensor.type == 0 || tensor.type == 1) {
+    } else if (tensor.type == 8) {
+        if (width % 32 != 0) throw std::invalid_argument("K precisa ser multiplo de 32 para Q8_0: " + tensor.name);
+        block_bytes = 34;
+        blocks_per_row = static_cast<std::size_t>(width / 32);
+        bytes_per_row = blocks_per_row * block_bytes;
+    } else if (tensor.type == 0 || tensor.type == 1 || tensor.type == 30) {
         const auto scalar_bytes = tensor.type == 0 ? std::size_t{4} : std::size_t{2};
         if (width > std::numeric_limits<std::size_t>::max() / scalar_bytes)
             throw std::invalid_argument("linha de tensor excede limite: " + tensor.name);
@@ -166,15 +175,23 @@ std::vector<float> cpu_matvec(const TensorInfo& tensor,
     cpu_executor().parallel_for(output.size(), [&](std::size_t row) {
         float sum = 0.0f;
         const auto row_offset = row * bytes_per_row;
-        if (tensor.type == 12 || tensor.type == 14) {
+        if (tensor.type == 12 || tensor.type == 13 || tensor.type == 14) {
             std::array<float, 256> decoded{};
             for (std::size_t block = 0; block < blocks_per_row; ++block) {
                 const auto offset = row_offset + block * block_bytes;
                 const auto quant_block = weights.subspan(offset, block_bytes);
                 if (tensor.type == 12) dequantize_q4_k(quant_block, decoded);
+                else if (tensor.type == 13) dequantize_q5_k(quant_block, decoded);
                 else dequantize_q6_k(quant_block, decoded);
                 const auto input_offset = block * 256;
                 for (std::size_t i = 0; i < 256; ++i) sum += decoded[i] * input[input_offset + i];
+            }
+        } else if (tensor.type == 8) {
+            std::array<float, 32> decoded{};
+            for (std::size_t block = 0; block < blocks_per_row; ++block) {
+                dequantize_q8_0(weights.subspan(row_offset + block * block_bytes, block_bytes), decoded);
+                const auto input_offset = block * 32;
+                for (std::size_t i = 0; i < 32; ++i) sum += decoded[i] * input[input_offset + i];
             }
         } else if (tensor.type == 0) {
             for (std::size_t i = 0; i < input.size(); ++i)
@@ -184,7 +201,7 @@ std::vector<float> cpu_matvec(const TensorInfo& tensor,
                 const auto offset = row_offset + i * 2;
                 const auto bits = static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(weights[offset])) |
                                   static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(weights[offset + 1]) << 8);
-                sum += half_to_float(bits) * input[i];
+                sum += (tensor.type == 30 ? bfloat16_to_float(bits) : half_to_float(bits)) * input[i];
             }
         }
         output[row] = sum;
@@ -203,10 +220,13 @@ std::vector<float> cpu_embedding(const TensorInfo& tensor,
     if (token_id >= vocabulary) throw std::out_of_range("token ID excede vocabulario do embedding");
 
     std::size_t row_bytes{};
-    if (tensor.type == 12 || tensor.type == 14) {
+    if (tensor.type == 12 || tensor.type == 13 || tensor.type == 14) {
         if (width % 256 != 0) throw std::invalid_argument("embedding quantizado exige hidden multiplo de 256");
-        row_bytes = (width / 256) * (tensor.type == 12 ? 144 : 210);
-    } else if (tensor.type == 0 || tensor.type == 1) {
+        row_bytes = (width / 256) * (tensor.type == 12 ? 144 : tensor.type == 13 ? 176 : 210);
+    } else if (tensor.type == 8) {
+        if (width % 32 != 0) throw std::invalid_argument("embedding Q8_0 exige hidden multiplo de 32");
+        row_bytes = (width / 32) * 34;
+    } else if (tensor.type == 0 || tensor.type == 1 || tensor.type == 30) {
         row_bytes = width * (tensor.type == 0 ? 4 : 2);
     } else {
         throw std::invalid_argument("embedding CPU ainda nao suporta " + tensor_type_name(tensor.type));
@@ -219,18 +239,25 @@ std::vector<float> cpu_embedding(const TensorInfo& tensor,
     std::vector<float> output(width);
     if (tensor.type == 0) {
         for (std::size_t i = 0; i < width; ++i) output[i] = std::bit_cast<float>(read_u32(row, i * 4));
-    } else if (tensor.type == 1) {
+    } else if (tensor.type == 1 || tensor.type == 30) {
         for (std::size_t i = 0; i < width; ++i) {
             const auto bits = static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(row[i * 2])) |
                               static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(row[i * 2 + 1]) << 8);
-            output[i] = half_to_float(bits);
+            output[i] = tensor.type == 30 ? bfloat16_to_float(bits) : half_to_float(bits);
+        }
+    } else if (tensor.type == 8) {
+        std::array<float, 32> decoded{};
+        for (std::size_t block = 0; block < width / 32; ++block) {
+            dequantize_q8_0(row.subspan(block * 34, 34), decoded);
+            std::copy(decoded.begin(), decoded.end(), output.begin() + static_cast<std::ptrdiff_t>(block * 32));
         }
     } else {
         std::array<float, 256> decoded{};
-        const auto block_bytes = tensor.type == 12 ? std::size_t{144} : std::size_t{210};
+        const auto block_bytes = tensor.type == 12 ? std::size_t{144} : tensor.type == 13 ? std::size_t{176} : std::size_t{210};
         for (std::size_t block = 0; block < width / 256; ++block) {
             const auto bytes = row.subspan(block * block_bytes, block_bytes);
             if (tensor.type == 12) dequantize_q4_k(bytes, decoded);
+            else if (tensor.type == 13) dequantize_q5_k(bytes, decoded);
             else dequantize_q6_k(bytes, decoded);
             std::copy(decoded.begin(), decoded.end(), output.begin() + static_cast<std::ptrdiff_t>(block * 256));
         }
@@ -246,7 +273,7 @@ std::vector<float> cpu_load_vector(const TensorInfo& tensor,
             throw std::invalid_argument("vetor GGUF excede limite: " + tensor.name);
         count *= static_cast<std::size_t>(dimension);
     }
-    const std::size_t scalar_bytes = tensor.type == 0 ? 4 : tensor.type == 1 ? 2 : 0;
+    const std::size_t scalar_bytes = tensor.type == 0 ? 4 : (tensor.type == 1 || tensor.type == 30) ? 2 : 0;
     if (scalar_bytes == 0)
         throw std::invalid_argument("vetor CPU exige F32 ou F16: " + tensor.name);
     if (count > values.size() / scalar_bytes)
@@ -258,7 +285,7 @@ std::vector<float> cpu_load_vector(const TensorInfo& tensor,
         for (std::size_t i = 0; i < count; ++i) {
             const auto bits = static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(values[i * 2])) |
                               static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(values[i * 2 + 1]) << 8);
-            output[i] = half_to_float(bits);
+            output[i] = tensor.type == 30 ? bfloat16_to_float(bits) : half_to_float(bits);
         }
     }
     return output;

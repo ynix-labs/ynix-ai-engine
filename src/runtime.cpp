@@ -74,7 +74,7 @@ std::string sanitize_utf8_prefix(std::string_view bytes, bool final, std::size_t
 QwenConfig read_config(const GgufInfo& info, std::size_t context_length) {
     QwenConfig config;
     config.architecture = read_string(info, "general.architecture");
-    if (config.architecture != "qwen2" && config.architecture != "qwen3")
+    if (config.architecture != "qwen2" && config.architecture != "qwen3" && config.architecture != "qwen35")
         throw std::runtime_error("arquitetura nao suportada: " + config.architecture);
     const auto prefix = config.architecture + ".";
     config.hidden_size = static_cast<std::size_t>(read_integer(info, prefix + "embedding_length"));
@@ -83,6 +83,23 @@ QwenConfig read_config(const GgufInfo& info, std::size_t context_length) {
     config.kv_heads = static_cast<std::size_t>(read_integer(info, prefix + "attention.head_count_kv", config.query_heads));
     config.rope_frequency_base = read_float(info, prefix + "rope.freq_base", 1000000.0f);
     config.rms_norm_epsilon = read_float(info, prefix + "attention.layer_norm_rms_epsilon", 1e-6f);
+    if (config.architecture == "qwen35") {
+        config.linear_key_heads = static_cast<std::size_t>(read_integer(info, prefix + "ssm.group_count"));
+        config.linear_head_dimension = static_cast<std::size_t>(read_integer(info, prefix + "ssm.state_size"));
+        config.linear_conv_kernel = static_cast<std::size_t>(read_integer(info, prefix + "ssm.conv_kernel"));
+        config.full_attention_interval = static_cast<std::size_t>(read_integer(info, prefix + "full_attention_interval", 4));
+        config.rotary_dimension_count = static_cast<std::size_t>(read_integer(info, prefix + "rope.dimension_count", 64));
+        const auto value_norm = std::find_if(info.tensors.begin(), info.tensors.end(),
+            [](const TensorInfo& item) { return item.name == "blk.0.ssm_norm.weight"; });
+        if (value_norm == info.tensors.end() || value_norm->dimensions.empty())
+            throw std::runtime_error("tensor ssm_norm do Qwen3.5 nao informa a largura por cabeca");
+        config.linear_value_dimension = static_cast<std::size_t>(value_norm->dimensions[0]);
+        const auto inner_size = static_cast<std::size_t>(read_integer(info, prefix + "ssm.inner_size"));
+        if (config.linear_value_dimension == 0 || inner_size % config.linear_value_dimension != 0)
+            throw std::runtime_error("dimensoes invalidas para as cabecas de valor Qwen3.5");
+        config.linear_value_heads = inner_size / config.linear_value_dimension;
+        config.rope_frequency_base = read_float(info, prefix + "rope.freq_base", 10000000.0f);
+    }
     config.context_length = std::min(context_length, static_cast<std::size_t>(read_integer(info, prefix + "context_length", context_length)));
     if (config.hidden_size == 0 || config.layer_count == 0 || config.query_heads == 0 || config.kv_heads == 0)
         throw std::runtime_error("metadados GGUF incompletos para " + config.architecture);
@@ -91,17 +108,18 @@ QwenConfig read_config(const GgufInfo& info, std::size_t context_length) {
 
 std::size_t read_head_dimension(const GgufInfo& info, const QwenConfig& config) {
     const auto q = std::find_if(info.tensors.begin(), info.tensors.end(),
-        [](const TensorInfo& item) { return item.name == "blk.0.attn_q.weight"; });
+        [](const TensorInfo& item) { return item.name.ends_with(".attn_q.weight"); });
     const auto k = std::find_if(info.tensors.begin(), info.tensors.end(),
-        [](const TensorInfo& item) { return item.name == "blk.0.attn_k.weight"; });
+        [](const TensorInfo& item) { return item.name.ends_with(".attn_k.weight"); });
     if (q == info.tensors.end() || k == info.tensors.end() || q->dimensions.size() < 2 || k->dimensions.size() < 2)
-        throw std::runtime_error("projecoes Q/K ausentes ou invalidas no primeiro bloco");
+        throw std::runtime_error("projecoes Q/K ausentes ou invalidas");
     const auto q_width = static_cast<std::size_t>(q->dimensions[1]);
     const auto k_width = static_cast<std::size_t>(k->dimensions[1]);
-    if (q_width % config.query_heads != 0 || k_width % config.kv_heads != 0 ||
-        q_width / config.query_heads != k_width / config.kv_heads)
+    const auto q_projection_width = config.architecture == "qwen35" ? q_width / 2 : q_width;
+    if (q_projection_width % config.query_heads != 0 || k_width % config.kv_heads != 0 ||
+        q_projection_width / config.query_heads != k_width / config.kv_heads)
         throw std::runtime_error("dimensoes de Q/K nao correspondem as cabecas declaradas");
-    return q_width / config.query_heads;
+    return q_projection_width / config.query_heads;
 }
 
 std::string unescape_template_literal(std::string_view literal) {
@@ -153,7 +171,7 @@ std::string default_system_message(const GgufInfo& model) {
     return {};
 }
 
-std::string format_chat_body(const std::vector<ChatMessage>& messages) {
+std::string format_chat_body(const std::vector<ChatMessage>& messages, bool qwen35) {
     if (messages.empty()) throw std::invalid_argument("a conversa precisa ter ao menos uma mensagem");
     std::string prompt;
     for (const auto& message : messages) {
@@ -165,7 +183,7 @@ std::string format_chat_body(const std::vector<ChatMessage>& messages) {
         prompt += message.content;
         prompt += "<|im_end|>\n";
     }
-    prompt += "<|im_start|>assistant\n";
+    prompt += qwen35 ? "<|im_start|>assistant\n<think>\n" : "<|im_start|>assistant\n";
     return prompt;
 }
 
@@ -206,6 +224,35 @@ std::uint32_t choose_token(const std::vector<float>& logits, const GenerationOpt
     return static_cast<std::uint32_t>(indices[distribution(random)]);
 }
 
+void qwen35_rms_norm(std::span<float> values, std::span<const float> weights, float epsilon, bool zero_centered) {
+    if (values.empty() || values.size() != weights.size())
+        throw std::invalid_argument("RMSNorm Qwen3.5 exige vetores de mesmo tamanho");
+    double sum = 0.0;
+    for (const auto value : values) sum += static_cast<double>(value) * value;
+    const float scale = 1.0f / std::sqrt(static_cast<float>(sum / values.size()) + epsilon);
+    for (std::size_t i = 0; i < values.size(); ++i)
+        values[i] = values[i] * scale * (zero_centered ? 1.0f + weights[i] : weights[i]);
+}
+
+float sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+float softplus(float x) { return x > 20.0f ? x : std::log1p(std::exp(x)); }
+
+void qwen35_rope_partial(std::span<float> values, std::size_t heads, std::size_t head_dim,
+                         std::size_t rotary_dim, std::size_t position, float base) {
+    const std::size_t half = rotary_dim / 2;
+    for (std::size_t head = 0; head < heads; ++head) {
+        const auto offset = head * head_dim;
+        for (std::size_t i = 0; i < half; ++i) {
+            const float angle = static_cast<float>(position) /
+                std::pow(base, static_cast<float>(2 * i) / static_cast<float>(rotary_dim));
+            const float c = std::cos(angle), s = std::sin(angle);
+            const float a = values[offset + i], b = values[offset + i + half];
+            values[offset + i] = a * c - b * s;
+            values[offset + i + half] = a * s + b * c;
+        }
+    }
+}
+
 } // namespace
 
 std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const GgufInfo& model) {
@@ -215,7 +262,7 @@ std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const G
         auto system = default_system_message(model);
         if (!system.empty()) effective.insert(effective.begin(), {"system", std::move(system)});
     }
-    return format_chat_body(effective);
+    return format_chat_body(effective, read_string(model, "general.architecture") == "qwen35");
 }
 
 QwenRuntime::QwenRuntime(const std::filesystem::path& model_path, std::size_t context_length,
@@ -225,6 +272,17 @@ QwenRuntime::QwenRuntime(const std::filesystem::path& model_path, std::size_t co
                 config_.kv_heads, read_head_dimension(model_.info(), config_)) {
     config_.head_dimension = read_head_dimension(model_.info(), config_);
     for (const auto& item : model_.info().tensors) tensors_.emplace(item.name, &item);
+    if (config_.architecture == "qwen35") {
+        recurrent_states_.resize(config_.layer_count);
+        const auto conv_width = config_.linear_key_heads * config_.linear_head_dimension * 2 +
+        config_.linear_value_heads * config_.linear_value_dimension;
+        for (std::size_t layer = 0; layer < config_.layer_count; ++layer) {
+            if (!has_tensor("blk." + std::to_string(layer) + ".ssm_a")) continue;
+            recurrent_states_[layer].convolution.assign(conv_width * (config_.linear_conv_kernel - 1), 0.0f);
+            recurrent_states_[layer].delta_state.assign(config_.linear_value_heads * config_.linear_head_dimension *
+                config_.linear_value_dimension, 0.0f);
+        }
+    }
     try { vulkan_ = std::make_unique<VulkanBackend>(gpu_weight_budget_bytes); }
     catch (...) { vulkan_.reset(); }
 }
@@ -275,6 +333,143 @@ std::vector<std::vector<float>> QwenRuntime::matvec_batch(
     return outputs;
 }
 
+std::vector<float> QwenRuntime::forward_qwen35_recurrent(std::size_t layer,
+                                                         std::span<const float> normalized) {
+    const auto prefix = "blk." + std::to_string(layer) + ".";
+    const auto key_dim = config_.linear_key_heads * config_.linear_head_dimension;
+    const auto value_dim = config_.linear_value_heads * config_.linear_value_dimension;
+    const auto conv_dim = key_dim * 2 + value_dim;
+    std::vector<float> mixed, gate, alpha, beta;
+    if (has_tensor(prefix + "attn_qkv_gate.weight")) {
+        auto qkv_gate = matvec(prefix + "attn_qkv_gate.weight", normalized);
+        if (qkv_gate.size() != conv_dim + value_dim)
+            throw std::runtime_error("largura invalida no tensor attn_qkv_gate Qwen3.5");
+        mixed.assign(qkv_gate.begin(), qkv_gate.begin() + static_cast<std::ptrdiff_t>(conv_dim));
+        gate.assign(qkv_gate.begin() + static_cast<std::ptrdiff_t>(conv_dim), qkv_gate.end());
+        auto beta_alpha = matvec(prefix + "ssm_beta_alpha.weight", normalized);
+        if (beta_alpha.size() != config_.linear_value_heads * 2)
+            throw std::runtime_error("largura invalida no tensor ssm_beta_alpha Qwen3.5");
+        beta.assign(beta_alpha.begin(), beta_alpha.begin() + static_cast<std::ptrdiff_t>(config_.linear_value_heads));
+        alpha.assign(beta_alpha.begin() + static_cast<std::ptrdiff_t>(config_.linear_value_heads), beta_alpha.end());
+    } else {
+        auto projections = matvec_batch({prefix + "attn_qkv.weight", prefix + "attn_gate.weight",
+                                         prefix + "ssm_alpha.weight", prefix + "ssm_beta.weight"}, normalized);
+        mixed = std::move(projections[0]);
+        gate = std::move(projections[1]);
+        alpha = std::move(projections[2]);
+        beta = std::move(projections[3]);
+    }
+    auto& state = recurrent_states_.at(layer);
+    const auto conv_weights = vector(prefix + "ssm_conv1d.weight");
+    if (mixed.size() != conv_dim || gate.size() != value_dim || alpha.size() != config_.linear_value_heads ||
+        beta.size() != config_.linear_value_heads || conv_weights.size() != conv_dim * config_.linear_conv_kernel)
+        throw std::runtime_error("dimensoes invalidas nos tensores Gated DeltaNet da camada " + std::to_string(layer));
+
+    std::vector<float> qkv(conv_dim);
+    const auto history = config_.linear_conv_kernel - 1;
+    for (std::size_t channel = 0; channel < conv_dim; ++channel) {
+        float sum = mixed[channel] * conv_weights[channel * config_.linear_conv_kernel + history];
+        for (std::size_t tap = 0; tap < history; ++tap)
+            sum += state.convolution[channel * history + tap] * conv_weights[channel * config_.linear_conv_kernel + tap];
+        qkv[channel] = sum / (1.0f + std::exp(-sum));
+        for (std::size_t tap = 0; tap + 1 < history; ++tap)
+            state.convolution[channel * history + tap] = state.convolution[channel * history + tap + 1];
+        if (history) state.convolution[channel * history + history - 1] = mixed[channel];
+    }
+
+    std::vector<float> query(qkv.begin(), qkv.begin() + static_cast<std::ptrdiff_t>(key_dim));
+    std::vector<float> key(qkv.begin() + static_cast<std::ptrdiff_t>(key_dim),
+                           qkv.begin() + static_cast<std::ptrdiff_t>(2 * key_dim));
+    std::vector<float> value(qkv.begin() + static_cast<std::ptrdiff_t>(2 * key_dim), qkv.end());
+    const auto a_bias = vector(prefix + "ssm_dt.bias");
+    const auto a_log = vector(prefix + "ssm_a");
+    const auto norm_weights = vector(prefix + "ssm_norm.weight");
+    if (a_bias.size() != config_.linear_value_heads || a_log.size() != config_.linear_value_heads ||
+        norm_weights.size() != config_.linear_value_dimension)
+        throw std::runtime_error("metadados/tensores de estado recorrente invalidos");
+
+    std::vector<float> output(value_dim);
+    const auto key_head_dimension = config_.linear_head_dimension;
+    const auto value_head_dimension = config_.linear_value_dimension;
+    for (std::size_t head = 0; head < config_.linear_value_heads; ++head) {
+        // GGUF stores value heads in tiled order: value head j uses key head j % key_heads.
+        auto* q = query.data() + (head % config_.linear_key_heads) * key_head_dimension;
+        auto* k = key.data() + (head % config_.linear_key_heads) * key_head_dimension;
+        float q2 = 1e-6f, k2 = 1e-6f;
+        for (std::size_t i = 0; i < key_head_dimension; ++i) { q2 += q[i] * q[i]; k2 += k[i] * k[i]; }
+        const float qscale = 1.0f / std::sqrt(q2 * static_cast<float>(key_head_dimension));
+        const float kscale = 1.0f / std::sqrt(k2);
+        // GGUF stores ssm_a as -exp(A_log), not as A_log itself.
+        const float decay = std::exp(a_log[head] * softplus(alpha[head] + a_bias[head]));
+        const float write = sigmoid(beta[head]);
+        const auto state_base = head * key_head_dimension * value_head_dimension;
+        for (std::size_t i = 0; i < key_head_dimension * value_head_dimension; ++i)
+            state.delta_state[state_base + i] *= decay;
+        float prediction[128]{};
+        if (value_head_dimension > 128) throw std::runtime_error("dimensao de valor acima do limite validado");
+        for (std::size_t ki = 0; ki < key_head_dimension; ++ki) {
+            const float kval = k[ki] * kscale;
+            for (std::size_t vi = 0; vi < value_head_dimension; ++vi)
+                prediction[vi] += state.delta_state[state_base + ki * value_head_dimension + vi] * kval;
+        }
+        for (std::size_t vi = 0; vi < value_head_dimension; ++vi) {
+            const float delta = (value[head * value_head_dimension + vi] - prediction[vi]) * write;
+            for (std::size_t ki = 0; ki < key_head_dimension; ++ki)
+                state.delta_state[state_base + ki * value_head_dimension + vi] += k[ki] * kscale * delta;
+        }
+        std::span<float> out_head(output.data() + head * value_head_dimension, value_head_dimension);
+        for (std::size_t vi = 0; vi < value_head_dimension; ++vi) {
+            float sum = 0.0f;
+            for (std::size_t ki = 0; ki < key_head_dimension; ++ki)
+                sum += state.delta_state[state_base + ki * value_head_dimension + vi] * q[ki] * qscale;
+            out_head[vi] = sum;
+        }
+        qwen35_rms_norm(out_head, norm_weights, config_.rms_norm_epsilon, false);
+        for (std::size_t i = 0; i < value_head_dimension; ++i) {
+            const float z = gate[head * value_head_dimension + i];
+            out_head[i] *= z / (1.0f + std::exp(-z));
+        }
+    }
+    return matvec(prefix + "ssm_out.weight", output);
+}
+
+std::vector<float> QwenRuntime::forward_qwen35_attention(std::size_t layer, std::size_t position,
+                                                          std::span<const float> normalized) {
+    const auto prefix = "blk." + std::to_string(layer) + ".";
+    auto q_and_gate = matvec(prefix + "attn_q.weight", normalized);
+    const auto query_width = config_.query_heads * config_.head_dimension;
+    if (q_and_gate.size() != query_width * 2) throw std::runtime_error("largura inesperada em Qwen3.5 Q/G");
+    std::vector<float> query(query_width), gate(query_width);
+    // The source projection packs [Q_head, gate_head] for each attention head.
+    // Deinterleave by head before applying Q/K normalization and RoPE.
+    for (std::size_t head = 0; head < config_.query_heads; ++head) {
+        const auto source = head * config_.head_dimension * 2;
+        const auto target = head * config_.head_dimension;
+        std::copy_n(q_and_gate.begin() + static_cast<std::ptrdiff_t>(source), config_.head_dimension,
+                    query.begin() + static_cast<std::ptrdiff_t>(target));
+        std::copy_n(q_and_gate.begin() + static_cast<std::ptrdiff_t>(source + config_.head_dimension),
+                    config_.head_dimension, gate.begin() + static_cast<std::ptrdiff_t>(target));
+    }
+    auto key = matvec(prefix + "attn_k.weight", normalized);
+    auto value = matvec(prefix + "attn_v.weight", normalized);
+    const auto qnorm = vector(prefix + "attn_q_norm.weight");
+    const auto knorm = vector(prefix + "attn_k_norm.weight");
+    for (std::size_t h = 0; h < config_.query_heads; ++h)
+        qwen35_rms_norm(std::span<float>(query).subspan(h * config_.head_dimension, config_.head_dimension), qnorm,
+                        config_.rms_norm_epsilon, false);
+    for (std::size_t h = 0; h < config_.kv_heads; ++h)
+        qwen35_rms_norm(std::span<float>(key).subspan(h * config_.head_dimension, config_.head_dimension), knorm,
+                        config_.rms_norm_epsilon, false);
+    qwen35_rope_partial(query, config_.query_heads, config_.head_dimension, config_.rotary_dimension_count,
+                        position, config_.rope_frequency_base);
+    qwen35_rope_partial(key, config_.kv_heads, config_.head_dimension, config_.rotary_dimension_count,
+                        position, config_.rope_frequency_base);
+    std::vector<float> attended(query.size());
+    kv_cache_.append_and_attend(layer, position, query, key, value, attended);
+    for (std::size_t i = 0; i < attended.size(); ++i) attended[i] *= sigmoid(gate[i]);
+    return matvec(prefix + "attn_output.weight", attended);
+}
+
 std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_t position) {
     if (position >= config_.context_length) throw std::out_of_range("posicao excede contexto configurado");
     auto hidden = cpu_embedding(tensor("token_embd.weight"),
@@ -284,7 +479,32 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
         const auto residual = hidden;
         auto normalized = hidden;
         const auto attention_norm = vector(prefix + "attn_norm.weight");
-        cpu_rms_norm(normalized, attention_norm, config_.rms_norm_epsilon);
+        if (config_.architecture == "qwen35")
+            qwen35_rms_norm(normalized, attention_norm, config_.rms_norm_epsilon, false);
+        else cpu_rms_norm(normalized, attention_norm, config_.rms_norm_epsilon);
+
+        if (config_.architecture == "qwen35") {
+            const bool recurrent = has_tensor(prefix + "ssm_a");
+            auto mixed_output = recurrent ? forward_qwen35_recurrent(layer, normalized)
+                                          : forward_qwen35_attention(layer, position, normalized);
+            if (mixed_output.size() != residual.size()) throw std::runtime_error("saida do mixer Qwen3.5 com largura inesperada");
+            for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = residual[i] + mixed_output[i];
+
+            const auto ffn_residual = hidden;
+            normalized = hidden;
+            const auto ffn_norm = vector(prefix + "post_attention_norm.weight");
+            qwen35_rms_norm(normalized, ffn_norm, config_.rms_norm_epsilon, false);
+            auto gate_up = matvec_batch({prefix + "ffn_gate.weight", prefix + "ffn_up.weight"}, normalized);
+            auto gate = std::move(gate_up[0]);
+            auto up = std::move(gate_up[1]);
+            if (gate.size() != up.size()) throw std::runtime_error("gate e up com tamanhos diferentes");
+            cpu_silu(gate);
+            for (std::size_t i = 0; i < gate.size(); ++i) gate[i] *= up[i];
+            auto down = matvec(prefix + "ffn_down.weight", gate);
+            if (down.size() != ffn_residual.size()) throw std::runtime_error("saida MLP com largura inesperada");
+            for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = ffn_residual[i] + down[i];
+            continue;
+        }
 
         auto qkv = matvec_batch({prefix + "attn_q.weight", prefix + "attn_k.weight",
                                  prefix + "attn_v.weight"}, normalized);
@@ -333,7 +553,8 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
     }
 
     const auto output_norm = vector("output_norm.weight");
-    cpu_rms_norm(hidden, output_norm, config_.rms_norm_epsilon);
+    if (config_.architecture == "qwen35") qwen35_rms_norm(hidden, output_norm, config_.rms_norm_epsilon, false);
+    else cpu_rms_norm(hidden, output_norm, config_.rms_norm_epsilon);
     const auto head = has_tensor("output.weight") ? "output.weight" : "token_embd.weight";
     return matvec(head, hidden);
 }
@@ -423,6 +644,12 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     return result;
 }
 
-void QwenRuntime::reset() { kv_cache_.clear(); }
+void QwenRuntime::reset() {
+    kv_cache_.clear();
+    for (auto& state : recurrent_states_) {
+        std::fill(state.convolution.begin(), state.convolution.end(), 0.0f);
+        std::fill(state.delta_state.begin(), state.delta_state.end(), 0.0f);
+    }
+}
 
 } // namespace ynix_ai_engine

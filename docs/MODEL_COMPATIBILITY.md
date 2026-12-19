@@ -6,6 +6,32 @@
 
 ## 📝 Modelos de linguagem
 
+### Rodada adicional de Qwen
+
+Arquivos verificados em `%USERPROFILE%\Documents\Models` em 19/12/2026. `inspect --validate` confirma a estrutura GGUF e os limites dos tensores; geração foi executada separadamente. As gerações curtas abaixo são verificações funcionais, não certificação de respostas longas ou qualidade geral.
+
+| Modelo | Quantização / tamanho | Estrutura | Geração no Ynix | Resultado observado |
+|---|---|---|---|---|
+| Qwen3-0.6B Instruct | Q4_K_M, 484 MB | válida | sim | `Oi` iniciou resposta `<think>`; 16 tokens gerados nesta rodada |
+| Qwen3-1.7B Instruct | Q4_K_M, 1,28 GB | válida | sim | `Oi` iniciou resposta `<think>`; 16 tokens gerados nesta rodada |
+| Qwen2.5-3B Instruct padrão | Q4_K_M, 1,93 GB | válida | sim | `Olá! Como posso ajudar você hoje?`; EOS observado |
+| Qwen2.5-Coder-3B abliterated | Q4_K_M, 1,93 GB | válida | sim | resposta curta em português; EOS observado em validação anterior |
+| Qwen3-4B Instruct padrão | Q4_K_M, 2,50 GB | válida | sim | resposta curta em português |
+| Qwen3-4B Instruct padrão | Q5_K_M, 2,89 GB | válida | sim | prefixo de saída coincidente com Q4/Q6/Q8 na amostra curta |
+| Qwen3-4B Instruct padrão | Q6_K, 3,31 GB | válida | sim | prefixo de saída coincidente com Q4/Q5/Q8 na amostra curta |
+| Qwen3-4B Instruct padrão | Q8_0, 4,28 GB | válida | sim | prefixo de saída coincidente com Q4/Q5/Q6 na amostra curta |
+| Qwen3-4B Instruct padrão | BF16, 8,05 GB | válida | parcial/híbrida | primeiro token gerado com limite Vulkan de 6.400 MiB; 144 GEMVs recorreram à CPU e o prefill levou 38,25 s |
+| Qwen3.5-4B padrão | Q4_K_M, 2,74 GB | válida | funcional, validação inicial | resposta de raciocínio legível; primeiro prefixo de 16 IDs coincide com a referência no Huihui, não comparado ainda para esta variante |
+| Huihui Qwen3.5-4B Claude Opus abliterated | Q4_K_M, 2,71 GB | válida | funcional, validação inicial | 16 IDs greedy iguais à referência; logits do primeiro token com diferença de logprob aproximada de `0,00054`; CPU e híbrido geram resposta coerente |
+
+Nas comparações com `llama.cpp` usando prompt e parâmetros equivalentes, os prefixos curtos do Qwen3-0.6B, Qwen3-1.7B, Qwen2.5-3B padrão e Qwen2.5-Coder-3B coincidiram nesta amostra. Isso não substitui comparação de logits ou contextos extensos. Medições pontuais anteriores na RX 580 deram decode Ynix/referência de 8,36/18,40 tokens/s para Qwen3-4B Q8, 18,63/23,77 para Qwen3-0.6B, 10,25/31,15 para Qwen3-1.7B e 6,16/27,02 para Qwen2.5-3B padrão. São execuções curtas, sensíveis a aquecimento/cache e sem controle estatístico; indicam que há diferença de desempenho relevante a reduzir.
+
+O Qwen3.5 combina blocos Gated DeltaNet recorrentes com camadas de atenção completa. O runtime implementa ambos, incluindo convolução causal, estado recorrente, gates, RoPE parcial, MLP e o prefixo `<think>`. O fixture público pequeno F32 compara 64 logits: erro máximo `7,16e-6` no caminho CPU e no despacho automático. No Huihui Q4_K_M, Ynix e referência produziram os mesmos 16 IDs greedy para o prompt reproduzível iniciado por `Oi`; a logprob do primeiro token diferiu em aproximadamente `0,00054`. O modelo padrão Q4_K_M também gerou uma resposta de raciocínio legível, mas ainda sem comparação de logits com referência. A atualização recorrente DeltaNet roda na CPU; projeções matriciais podem usar Vulkan. Faltam testes de contexto longo, cobertura de tokenizer Unicode específica e kernels Vulkan dedicados. O teste reproduzível está em [`scripts/validate_qwen35_fixture.ps1`](../scripts/validate_qwen35_fixture.ps1), com logits de referência em [`tests/fixtures/qwen35_tiny_last_logits.txt`](../tests/fixtures/qwen35_tiny_last_logits.txt). A arquitetura está descrita no [cartão oficial do Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B).
+
+Os quantizadores baixados para Qwen3-4B padrão nesta rodada são Q4_K_M, Q5_K_M, Q6_K, Q8_0 e BF16. BF16 é formato de ponto flutuante de 16 bits, não quantização `Q16`. Q10 e Q12 não foram incluídos: não são tipos GGUF disponíveis para esta família no conjunto usado nesta rodada.
+
+## 📚 Modelos de linguagem — corpus anterior
+
 Os 14 arquivos de `models/language` passaram por `inspect --validate`: o formato GGUF v3 foi reconhecido, os limites dos tensores estão dentro dos arquivos e os tipos de quantização conhecidos foram identificados. Os 14 arquivos estão em `%USERPROFILE%\Documents\Models`; dois já existiam no destino e foram confirmados por SHA-256. Total verificado: 25,89 GiB.
 
 | Modelo | Arquitetura no GGUF | Arquivo e tensores | Inferência no Ynix | Estado e próxima etapa |
@@ -22,7 +48,7 @@ Os 14 arquivos de `models/language` passaram por `inspect --validate`: o formato
 | Phi-4-mini-instruct-Q4_K_M | `phi3` | válido, 196 tensores | não suportada | implementar Phi-3/Phi-4-mini |
 | Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M | `qwen2` | válido, 434 tensores | gera respostas curtas | oito tokens gerados; IDs greedy iniciais conferidos; validar distribuição completa, respostas longas e terminadores |
 | Qwen3-4B-Instruct-2507-Q4_K_M | `qwen3` | válido, 398 tensores | gera respostas curtas | quatro IDs greedy iniciais conferidos; validar distribuição completa e respostas longas |
-| Qwen3.5-4B-Q4_K_M | `qwen35` | válido, 426 tensores | não suportada | implementar Qwen3.5 |
+| Qwen3.5-4B-Q4_K_M | `qwen35` | válido, 426 tensores | funcional, validação inicial | geração legível; logits do fixture pequeno conferidos; comparar esta variante com referência |
 | Qwen3.5-4B.mmproj-F16 | `clip` | válido, 298 tensores | não é um modelo textual independente | implementar encoder visual e integração multimodal |
 
 ## 🧩 Embeddings, áudio e imagem

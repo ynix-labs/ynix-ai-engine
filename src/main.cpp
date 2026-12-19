@@ -73,6 +73,7 @@ bool has_option(int argc, char** argv, const std::string_view option) {
 
 std::vector<std::uint32_t> parse_token_ids(std::string_view remaining) {
     std::vector<std::uint32_t> ids;
+    if (remaining == "-") return ids;
     while (!remaining.empty()) {
         const auto comma = remaining.find(',');
         const auto part = remaining.substr(0, comma);

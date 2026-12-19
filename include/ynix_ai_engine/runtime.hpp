@@ -25,6 +25,13 @@ struct QwenConfig {
     std::size_t kv_heads{};
     std::size_t head_dimension{};
     std::size_t context_length{};
+    std::size_t linear_key_heads{};
+    std::size_t linear_value_heads{};
+    std::size_t linear_head_dimension{};
+    std::size_t linear_value_dimension{};
+    std::size_t rotary_dimension_count{};
+    std::size_t linear_conv_kernel{};
+    std::size_t full_attention_interval{};
     float rope_frequency_base{1000000.0f};
     float rms_norm_epsilon{1e-6f};
     std::string architecture;
@@ -83,6 +90,11 @@ private:
     CpuKvCache kv_cache_;
     std::unique_ptr<VulkanBackend> vulkan_;
     std::unordered_map<std::string, const TensorInfo*> tensors_;
+    struct RecurrentLayerState {
+        std::vector<float> convolution;
+        std::vector<float> delta_state;
+    };
+    std::vector<RecurrentLayerState> recurrent_states_;
     mutable std::size_t gpu_batch_submissions_{};
     mutable std::size_t gpu_single_matvec_calls_{};
     mutable std::size_t cpu_matvec_fallbacks_{};
@@ -93,6 +105,9 @@ private:
     std::vector<float> matvec(const std::string& name, std::span<const float> input) const;
     std::vector<std::vector<float>> matvec_batch(const std::vector<std::string>& names,
                                                 std::span<const float> input) const;
+    std::vector<float> forward_qwen35_recurrent(std::size_t layer, std::span<const float> normalized);
+    std::vector<float> forward_qwen35_attention(std::size_t layer, std::size_t position,
+                                               std::span<const float> normalized);
 };
 
 } // namespace ynix_ai_engine

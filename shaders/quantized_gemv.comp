@@ -69,20 +69,65 @@ float q6_value(uint block, uint index) {
     return load_half(block + 208u) * float(scale * quant);
 }
 
+float q5_value(uint block, uint index) {
+    float d = load_half(block);
+    float dmin = load_half(block + 2u);
+    uint group = index >> 5u;
+    uint chunk = group >> 1u;
+    uint lane = index & 31u;
+    uint packed = load_byte(block + 48u + chunk * 32u + lane);
+    uint high_mask = 1u << (chunk * 2u + (group & 1u));
+    uint quant = ((group & 1u) == 0u ? packed & 0x0fu : packed >> 4u) +
+                 ((load_byte(block + 16u + lane) & high_mask) != 0u ? 16u : 0u);
+    uint scale;
+    uint minimum;
+    q4_scale_min(block, group, scale, minimum);
+    return d * float(scale * quant) - dmin * float(minimum);
+}
+
+float q8_value(uint block, uint index) {
+    float d = load_half(block);
+    int quant = int(load_byte(block + 2u + index) << 24u) >> 24u;
+    return d * float(quant);
+}
+
+float scalar_value(uint byte_offset, uint quant_type) {
+    if (quant_type == 0u) return uintBitsToFloat(weights[byte_offset >> 2u]);
+    uint bits = load_byte(byte_offset) | (load_byte(byte_offset + 1u) << 8u);
+    if (quant_type == 30u) return uintBitsToFloat(bits << 16u);
+    return unpackHalf2x16(bits).x;
+}
+
 void main() {
     uint local_row = gl_WorkGroupID.x;
     if (local_row >= parameters.row_count) return;
 
-    uint row_bytes = (parameters.input_width / 256u) *
-                     (parameters.quant_type == 12u ? 144u : 210u);
+    uint row_bytes;
+    if (parameters.quant_type == 0u) row_bytes = parameters.input_width * 4u;
+    else if (parameters.quant_type == 1u || parameters.quant_type == 30u) row_bytes = parameters.input_width * 2u;
+    else if (parameters.quant_type == 8u) row_bytes = (parameters.input_width / 32u) * 34u;
+    else row_bytes = (parameters.input_width / 256u) *
+                     (parameters.quant_type == 12u ? 144u : parameters.quant_type == 13u ? 176u : 210u);
     uint row_offset = local_row * row_bytes;
     float sum = 0.0;
     for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
-        uint block_offset = row_offset + (i >> 8u) *
-                            (parameters.quant_type == 12u ? 144u : 210u);
-        float weight = parameters.quant_type == 12u
-                     ? q4_value(block_offset, i & 255u)
-                     : q6_value(block_offset, i & 255u);
+        uint block_offset;
+        uint block_index;
+        float weight;
+        if (parameters.quant_type == 0u || parameters.quant_type == 1u || parameters.quant_type == 30u) {
+            block_offset = row_offset + i * (parameters.quant_type == 0u ? 4u : 2u);
+            weight = scalar_value(block_offset, parameters.quant_type);
+        } else if (parameters.quant_type == 8u) {
+            block_offset = row_offset + (i >> 5u) * 34u;
+            weight = q8_value(block_offset, i & 31u);
+        } else {
+            uint block_bytes = parameters.quant_type == 12u ? 144u : parameters.quant_type == 13u ? 176u : 210u;
+            block_offset = row_offset + (i >> 8u) * block_bytes;
+            block_index = i & 255u;
+            weight = parameters.quant_type == 12u ? q4_value(block_offset, block_index) :
+                     parameters.quant_type == 13u ? q5_value(block_offset, block_index) :
+                     q6_value(block_offset, block_index);
+        }
         sum += weight * input_values[i];
     }
 
