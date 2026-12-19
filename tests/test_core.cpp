@@ -402,6 +402,43 @@ void test_vulkan_quantized_matvec() {
     for (const auto value : cpu_fallback) near(value, 0.0f, 1e-6f, "CPU fallback result is incorrect");
 }
 
+void test_vulkan_batched_weight_uploads() {
+    std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
+    try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
+    catch (const std::exception& error) {
+        std::cout << "Vulkan batched weight upload test skipped: " << error.what() << '\n';
+        return;
+    }
+
+    const std::array<ynix_ai_engine::TensorInfo, 3> tensors{{
+        {"upload_a", {4, 2}, 0, 0}, {"upload_b", {4, 2}, 0, 0}, {"upload_c", {4, 2}, 0, 0}}};
+    const std::array<std::array<float, 8>, 3> weight_values{{
+        {1, 2, 3, 4, 2, 3, 4, 5},
+        {2, 0, 0, 2, -1, 1, -1, 1},
+        {0.5f, -1, 2, 1, 3, 2, 1, -1}}};
+    std::array<std::vector<std::byte>, 3> weight_bytes;
+    std::array<ynix_ai_engine::VulkanMatVecRequest, 3> requests{};
+    for (std::size_t i = 0; i < requests.size(); ++i) {
+        weight_bytes[i].resize(sizeof(weight_values[i]));
+        std::memcpy(weight_bytes[i].data(), weight_values[i].data(), weight_bytes[i].size());
+        requests[i] = {&tensors[i], weight_bytes[i]};
+    }
+    const std::array<float, 4> input{1, 2, 3, 4};
+    const auto outputs = backend->try_matvec_batch(requests, input);
+    require(outputs.has_value(), "Vulkan projection batch with cold weights did not execute");
+    require(outputs->size() == requests.size(), "Vulkan cold-weight batch returned wrong projection count");
+    require(backend->weight_upload_submission_count() == 1,
+            "Vulkan did not combine cold projection weights into one upload submission");
+    require(backend->queue_submission_count() == 2 && backend->fence_wait_count() == 2,
+            "Vulkan cold-weight batch should use one upload wait and one compute wait");
+    for (std::size_t i = 0; i < requests.size(); ++i) {
+        const auto expected = ynix_ai_engine::cpu_matvec(tensors[i], weight_bytes[i], input);
+        for (std::size_t row = 0; row < expected.size(); ++row)
+            near((*outputs)[i][row], expected[row], 1e-5f,
+                 "Vulkan projection result changed while batching cold weight uploads");
+    }
+}
+
 void test_vulkan_scalar_weight_types() {
     std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
     try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
@@ -1099,6 +1136,7 @@ int main() {
         test_cpu_bf16_paths();
         test_cpu_quantized_matvec();
         test_vulkan_quantized_matvec();
+        test_vulkan_batched_weight_uploads();
         test_vulkan_scalar_weight_types();
         test_vulkan_fused_swiglu();
         test_cpu_load_fp16_subnormals();

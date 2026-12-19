@@ -34,6 +34,11 @@ struct Buffer {
 } // namespace
 
 struct VulkanBackend::Impl {
+    struct WeightUploadRequest {
+        const std::byte* key{};
+        std::span<const std::byte> bytes;
+    };
+
     VkInstance instance{VK_NULL_HANDLE};
     VkPhysicalDevice physical_device{VK_NULL_HANDLE};
     VkDevice device{VK_NULL_HANDLE};
@@ -430,6 +435,105 @@ struct VulkanBackend::Impl {
         }
     }
 
+    std::vector<Buffer*> ensure_weights_batch(std::span<const WeightUploadRequest> requests) {
+        struct Pending {
+            const std::byte* key{};
+            std::span<const std::byte> bytes;
+            Buffer buffer;
+            VkDeviceSize staging_offset{};
+            bool committed{};
+        };
+        std::vector<Pending> pending;
+        pending.reserve(requests.size());
+        std::size_t requested_bytes = 0;
+        VkDeviceSize staging_bytes = 0;
+        for (const auto& request : requests) {
+            if (!request.key || request.bytes.empty()) throw std::runtime_error("solicitacao de upload Vulkan invalida");
+            if (weight_buffers.contains(request.key)) continue;
+            if (rejected_weights.contains(request.key)) throw std::runtime_error("tensor ja marcado para fallback CPU");
+            if (std::any_of(pending.begin(), pending.end(), [&](const auto& item) { return item.key == request.key; }))
+                continue;
+            if (request.bytes.size() > std::numeric_limits<std::size_t>::max() - requested_bytes)
+                throw std::runtime_error("overflow no lote de upload Vulkan");
+            requested_bytes += request.bytes.size();
+            const auto aligned = (staging_bytes + 3u) & ~VkDeviceSize{3u};
+            if (request.bytes.size() > std::numeric_limits<VkDeviceSize>::max() - aligned)
+                throw std::runtime_error("overflow no buffer staging Vulkan");
+            staging_bytes = aligned + request.bytes.size();
+            pending.push_back({request.key, request.bytes, {}, aligned});
+        }
+
+        const auto resolved_buffers = [&]() {
+            std::vector<Buffer*> result;
+            result.reserve(requests.size());
+            for (const auto& request : requests) result.push_back(&weight_buffers.at(request.key));
+            return result;
+        };
+        const auto upload_individually = [&]() {
+            for (const auto& item : pending) ensure_weights(item.key, item.bytes);
+            return resolved_buffers();
+        };
+
+        if (pending.empty()) return resolved_buffers();
+
+        if (staging_bytes > staging_capacity) return upload_individually();
+
+        try {
+            if (memory_budget_supported) {
+                refresh_memory_budget();
+                const auto safe_available = available_local_memory - available_local_memory / 4;
+                if (requested_bytes > safe_available) return upload_individually();
+            }
+            const auto remaining_budget = effective_weight_budget -
+                std::min(effective_weight_budget, resident_weight_bytes);
+            if (requested_bytes > remaining_budget) return upload_individually();
+
+            weight_buffers.reserve(weight_buffers.size() + pending.size());
+            std::size_t allocated_bytes = 0;
+            for (auto& item : pending) {
+                item.buffer = create_buffer(item.bytes.size(),
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+                const auto allocation = static_cast<std::size_t>(item.buffer.allocation_size);
+                if (allocation > remaining_budget - std::min(remaining_budget, allocated_bytes)) {
+                    for (auto& allocated : pending) destroy_buffer(allocated.buffer);
+                    return upload_individually();
+                }
+                allocated_bytes += allocation;
+                std::memcpy(static_cast<std::byte*>(staging.mapped) + item.staging_offset,
+                            item.bytes.data(), item.bytes.size());
+            }
+
+            begin_commands();
+            for (const auto& item : pending) {
+                VkBufferCopy copy{item.staging_offset, 0, item.bytes.size()};
+                vkCmdCopyBuffer(command_buffer, staging.handle, item.buffer.handle, 1, &copy);
+            }
+            submit_commands(true);
+
+            for (auto& item : pending) {
+                const auto allocation = static_cast<std::size_t>(item.buffer.allocation_size);
+                weight_buffers.emplace(item.key, item.buffer);
+                item.buffer = {};
+                resident_weight_bytes += allocation;
+                item.committed = true;
+            }
+        } catch (...) {
+            for (auto& item : pending) {
+                if (item.committed) continue;
+                destroy_buffer(item.buffer);
+            }
+            try { return upload_individually(); }
+            catch (...) {
+                for (const auto& item : pending)
+                    if (!weight_buffers.contains(item.key)) rejected_weights.emplace(item.key, true);
+                throw;
+            }
+        }
+
+        return resolved_buffers();
+    }
+
     std::optional<std::vector<float>> swiglu_down(
         const TensorInfo& gate, std::span<const std::byte> gate_bytes,
         const TensorInfo& up, std::span<const std::byte> up_bytes,
@@ -490,9 +594,14 @@ struct VulkanBackend::Impl {
                 down_rows > properties.limits.maxComputeWorkGroupCount[0])
                 return std::nullopt;
 
-            auto& gate_buffer = ensure_weights(gate_bytes.data(), gate_bytes.first(gate_rows * gate_row_bytes));
-            auto& up_buffer = ensure_weights(up_bytes.data(), up_bytes.first(up_rows * up_row_bytes));
-            auto& down_buffer = ensure_weights(down_bytes.data(), down_bytes.first(down_rows * down_row_bytes));
+            const std::array<WeightUploadRequest, 3> weight_requests{{
+                {gate_bytes.data(), gate_bytes.first(gate_rows * gate_row_bytes)},
+                {up_bytes.data(), up_bytes.first(up_rows * up_row_bytes)},
+                {down_bytes.data(), down_bytes.first(down_rows * down_row_bytes)}}};
+            const auto weight_buffers_batch = ensure_weights_batch(weight_requests);
+            auto& gate_buffer = *weight_buffers_batch[0];
+            auto& up_buffer = *weight_buffers_batch[1];
+            auto& down_buffer = *weight_buffers_batch[2];
             ensure_host_buffer(input, input_size);
             ensure_host_buffer(output, result_size);
             ensure_device_buffer(temporary, workspace_size);
@@ -736,6 +845,8 @@ struct VulkanBackend::Impl {
         };
         std::vector<Work> work;
         work.reserve(requests.size());
+        std::vector<WeightUploadRequest> upload_requests;
+        upload_requests.reserve(requests.size());
         std::size_t total_rows = 0;
         const VkDeviceSize max_range = properties.limits.maxStorageBufferRange;
 
@@ -768,10 +879,13 @@ struct VulkanBackend::Impl {
                     rows * row_bytes > request.weights.size() || rows * row_bytes > max_range ||
                     rows > std::numeric_limits<std::size_t>::max() - total_rows) return std::nullopt;
 
-                auto& weight_buffer = ensure_weights(request.weights.data(), request.weights.first(rows * row_bytes));
-                work.push_back({&tensor, &weight_buffer, width, rows, row_bytes, total_rows});
+                upload_requests.push_back({request.weights.data(), request.weights.first(rows * row_bytes)});
+                work.push_back({&tensor, nullptr, width, rows, row_bytes, total_rows});
                 total_rows += rows;
             }
+
+            const auto uploaded_weights = ensure_weights_batch(upload_requests);
+            for (std::size_t i = 0; i < work.size(); ++i) work[i].weights = uploaded_weights[i];
 
             if (values.size_bytes() > max_range || total_rows > max_range / sizeof(float) || total_rows > UINT32_MAX)
                 return std::nullopt;
@@ -867,6 +981,8 @@ struct VulkanBackend::Impl {
         };
         std::vector<Work> work;
         work.reserve(requests.size());
+        std::vector<WeightUploadRequest> upload_requests;
+        upload_requests.reserve(requests.size());
         std::size_t total_rows = 0;
         const auto max_range = static_cast<std::size_t>(properties.limits.maxStorageBufferRange);
 
@@ -900,10 +1016,12 @@ struct VulkanBackend::Impl {
                     rows * row_bytes > request.weights.size() || rows * row_bytes > max_range ||
                     rows > std::numeric_limits<std::size_t>::max() - total_rows) return std::nullopt;
 
-                auto& weight_buffer = ensure_weights(request.weights.data(), request.weights.first(rows * row_bytes));
-                work.push_back({&tensor, &weight_buffer, rows, row_bytes, total_rows});
+                upload_requests.push_back({request.weights.data(), request.weights.first(rows * row_bytes)});
+                work.push_back({&tensor, nullptr, rows, row_bytes, total_rows});
                 total_rows += rows;
             }
+            const auto uploaded_weights = ensure_weights_batch(upload_requests);
+            for (std::size_t i = 0; i < work.size(); ++i) work[i].weights = uploaded_weights[i];
             if (total_rows == 0 || token_count > max_range / sizeof(float) / total_rows ||
                 token_count * total_rows > UINT32_MAX) return std::nullopt;
             const auto output_values_count = token_count * total_rows;

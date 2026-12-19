@@ -242,7 +242,7 @@ As sequências greedy repetiram nos dois modelos e houve zero fallback CPU. O li
 #### Ordem técnica derivada das medições
 
 1. **Decode sem retorno à CPU entre projeções:** manter ativações intermediárias no dispositivo, encadear kernels com barreiras de memória dentro do command buffer e ler logits apenas ao final do forward. A redução deve ser medida em esperas por passo, além de tokens/s.
-2. **GEMM quantizado de verdade no prefill:** o kernel atual reutiliza cada peso entre até quatro tokens, mas ainda calcula uma linha de saída por grupo de trabalho. Implementar e validar tiling multidimensional para `Q4_K`/`Q6_K`, reaproveitando tiles de pesos e ativações em várias linhas e tokens.
+2. **GEMM quantizado de verdade no prefill:** o kernel atual reutiliza cada peso entre até oito tokens, mas ainda calcula uma linha de saída por grupo de trabalho. Implementar e validar tiling multidimensional para `Q4_K`/`Q6_K`, reaproveitando tiles de pesos e ativações em várias linhas e tokens.
 3. **KV cache e atenção causal Vulkan:** alocar K/V no dispositivo e executar RoPE, QK-Norm quando aplicável, softmax e soma ponderada em GPU, evitando cópias host↔device no caminho Q/K/V até O.
 4. **Fusão de operações auxiliares:** avaliar `residual + RMSNorm` e RoPE fundidos ou encadeados, preservando barreiras e comparações numéricas.
 
@@ -264,3 +264,16 @@ Comparei tiles de quatro e oito tokens na mesma RX 580, com o mesmo build Releas
 As rodadas curtas repetiram IDs greedy; respostas e contadores de submissões/esperas foram iguais. O decode não mudou de forma consistente. O ganho de tile 8 sobre tile 4 foi pequeno, mas positivo nos dois prompts longos medidos.
 
 Também experimentei tile 16. Em três rodadas curtas, o prefill caiu de 7,71 para 5,90 tokens/s no Qwen3 e de 9,28 para 6,89 no Qwen2.5 comparado com tile 8. Esse tamanho foi descartado por regressão observada, compatível com pressão de registradores/ocupação. Tile 8 permanece como configuração atual. O shader ainda sincroniza depois de grupos de projeções, e KV cache/atenção continuam na CPU; reduzir esperas no decode e implementar GEMM multidimensional permanecem abertos.
+
+### Agrupamento de uploads frios de pesos — 19/12/2026
+
+Quando Q/K/V ou gate/up/down são usados juntos, a engine agora tenta copiar seus pesos em um só command buffer, se o total couber no staging de 16 MiB. Se o conjunto for maior ou o orçamento não comportar o lote, volta às cópias individuais para preservar o fallback híbrido por tensor.
+
+Na RX 580, prompt `Oi`, oito tokens solicitados, com a mesma configuração Release:
+
+| Modelo | Submissões de upload frias antes → depois | Esperas no prefill frio antes → depois | Esperas no prefill aquecido | Esperas no decode | Fallback CPU |
+|---|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | 290 → 218 (−24,8%) | 399 → 327 (−72) | 109 | 763 | 0 |
+| Qwen2.5 Coder 3B Q4_K_M | 286 → 214 (−25,2%) | 395 → 323 (−72) | 109 | 763 | 0 |
+
+As duas execuções repetiram os IDs greedy em cada processo e preservaram as respostas observadas. O número menor decorre da cópia Q/K/V agrupada; os tempos medidos nessa rodada oscilaram e não sustentam uma afirmação de redução de latência. Depois do cache aquecido, as esperas de prefill e decode não mudam. O próximo alvo segue sendo manter ativações/KV no dispositivo para retirar as 109 esperas por passo do decode.
