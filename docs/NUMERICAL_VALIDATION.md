@@ -76,6 +76,17 @@ A diferenca das logprobs lideres diminui nestas amostras com prefixos maiores, e
 
 O dispositivo enumerado pelo loader é `AMD Radeon RX 580 2048SP`; o driver informa 8 GiB de memória local. O shader de GEMV Q4_K/Q6_K passou comparação com a referência CPU em fixtures sintéticas (4 linhas, largura 256, tolerância absoluta `5e-4`). Após integrar o kernel, o caminho automático da CLI também gerou quatro IDs iguais à referência nos dois GGUF-alvo. O cache de pesos tem limite configurável; com `--gpu-memory-limit-mib 1`, ambos os modelos geraram o primeiro token pelo fallback CPU e coincidiram com a referência (`81096` no Qwen3 Huihui, `42719` no Qwen2.5 Coder). Isso valida esses casos de fallback, não pressão real de VRAM, desempenho em prompts longos nem o modo híbrido completo.
 
+### Logits completos: GPU versus CPU
+
+`scripts/compare_gpu_cpu_logits.ps1` exporta o vocabulário completo dos dois caminhos para o mesmo prompt ChatML, contexto 64 e token de sufixo fixo `506`. O caminho GPU usa o backend normal; o caminho CPU limita o cache de pesos Vulkan a 1 MiB. Na RX 580, ambos produziram o mesmo top ID e diferenças pequenas nas 151.936 entradas:
+
+| Modelo | Top ID GPU/CPU | Erro absoluto máximo de logit | RMSE de logit | Entradas |
+| --- | ---: | ---: | ---: | ---: |
+| Huihui Qwen3 4B | `72 / 72` | `8.11e-5` | `1.81e-5` | 151,936 |
+| Qwen2.5 Coder 3B | `72 / 72` | `6.68e-5` | `1.41e-5` | 151,936 |
+
+Isso confirma a concordância dos caminhos GPU e CPU do Ynix para este prefixo. Não resolve a diferença frente aos logits do `llama.cpp` nem valida outros tokens, comprimentos ou camadas; o critério numérico continua aberto.
+
 ### Logprobs de vocabulário completo
 
 `dump-logits-raw` exporta o vetor de logits F32 do Ynix para IDs fixos (`-` indica prompt textual vazio). `scripts/compare_reference_logits.ps1` compara uma posição usando o dump de logprobs quantizados produzido por `llama-perplexity`. O script lê os IDs do próprio arquivo de referência e os envia ao Ynix sem retokenização; assim ambos recebem exatamente o mesmo prefixo. As logprobs da referência são compactadas em 16 bits e limitadas à cauda `-16`, portanto esta comparação mede a distribuição representável pelo arquivo, não igualdade bit a bit dos logits brutos. Ambos os caminhos foram forçados à CPU (orçamento Vulkan de 1 MiB), com contexto 64 e prefixo de 33 IDs, usando o corpus repetível de `Oi` separado por espaços.
