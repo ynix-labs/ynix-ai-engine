@@ -35,6 +35,19 @@ O RoPE da CPU agora calcula seno, cosseno e potência uma vez por par rotativo e
 
 Gerações com cache Vulkan limitado a 1 MiB preservaram os IDs greedy observados antes da alteração: 9 no Huihui Qwen3 e 11 no Qwen2.5 Coder, ambos até EOS. Em uma execução por modelo, o decode passou de 2,59 para 2,64 tokens/s no Qwen3 e de 3,03 para 3,07 no Qwen2.5. A amostra única é curta e a diferença não confirma aceleração mensurável. No Qwen3.5, a geração de oito IDs também foi exercitada após a mudança, sem comparação de tempo antes/depois. Uma medição repetida e perfis de CPU ainda são necessários.
 
+### Lote de projeções no fallback CPU
+
+Quando uma tentativa em lote Vulkan não cobre todas as projeções, o runtime ainda tenta cada tensor que couber na GPU. As projeções restantes que compartilham a mesma entrada agora são distribuídas em uma única passagem paralela da CPU, em vez de iniciar e sincronizar os workers uma vez por tensor. O comando `benchmark` aceita `--gpu-memory-limit-mib` para medir esse modo com um teto de cache reproduzível; definir `VK_ICD_FILENAMES` para um ICD inexistente desativa Vulkan completamente.
+
+Comparei quatro rodadas no mesmo computador, com o mesmo build Release, mesmo prompt e mesmos modelos. A primeira rodada foi excluída da média; antes e depois usaram Vulkan desativado. Os IDs permaneceram idênticos em todas as execuções.
+
+| Modelo | CPU antes | CPU após lote | Variação | IDs iguais por rodada |
+|---|---:|---:|---:|---:|
+| Huihui Qwen3 4B | 2,69 tokens/s | 2,86 tokens/s | +6,3% | 9, até EOS |
+| Qwen2.5 Coder 3B | 3,15 tokens/s | 3,43 tokens/s | +8,9% | 11, até EOS |
+
+O benchmark atual contou 4.554 e 10.373 operações de matvec CPU por geração, respectivamente. Os ganhos são das médias de três rodadas aquecidas e podem variar com carga do sistema; não representam uma aceleração equivalente no caminho Vulkan integral. No modo Vulkan automático, quatro rodadas mantiveram 9/11 IDs repetíveis e mediram 5,33/6,73 tokens/s, valores próximos às amostras anteriores.
+
 ### Pico de memória no benchmark — 19/12/2026
 
 O comando `benchmark` agora informa o pico de working set do processo, o pico de memória privada comprometida e o pico de alocações device-local feitas pelo próprio backend Vulkan. Os valores vêm das contagens de memória do Windows e dos tamanhos reais de `VkDeviceMemory` alocados pelo backend, respectivamente.

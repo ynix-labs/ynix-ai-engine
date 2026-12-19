@@ -25,11 +25,14 @@ $engine = '.\build\Ynix AI Engine.exe'
 ```powershell
 & $engine generate $model 'Olá, quem é você?' 32 --ids --perf
 & $engine benchmark $model 'Olá' 32 3
+& $engine benchmark $model 'Olá' 16 4 --gpu-memory-limit-mib 1
 ```
 
 `generate` recebe o modelo, o prompt e o limite de tokens de saída. As opções `--ids` e `--perf` exibem, respectivamente, os IDs gerados e as medições de prefill/decode, além do uso de Vulkan e dos fallbacks para CPU.
 
 `benchmark` recebe o modelo, o prompt, o limite de tokens e a quantidade de repetições. Mantém um runtime carregado, usa amostragem greedy e interrompe com erro se os IDs variarem entre repetições. O limite de repetições é 100.
+
+`--gpu-memory-limit-mib` também pode ser usado no benchmark para repetir medições com fallback por falta de espaço no cache de pesos. Informe primeiro o limite de tokens e o número de repetições, depois a opção.
 
 Ao final, `benchmark` também informa o pico de working set e de memória privada do processo, o peso residente no cache Vulkan e o pico das alocações device-local feitas pelo engine. A métrica Vulkan conta as alocações `VkDeviceMemory` da própria engine e não inclui outros processos nem mostra a ocupação total da placa.
 

@@ -200,6 +200,114 @@ float dot_q4_k_q8_k(std::span<const std::byte, 144> weight,
     return result;
 }
 
+struct MatVecPlan {
+    const TensorInfo* tensor{};
+    std::span<const std::byte> weights;
+    std::span<const float> input;
+    std::size_t width{};
+    std::size_t rows{};
+    std::size_t bytes_per_row{};
+    std::size_t blocks_per_row{};
+    std::size_t block_bytes{};
+    std::vector<Q8KBlock> q8k_input;
+    std::vector<float> output;
+};
+
+MatVecPlan prepare_matvec(const TensorInfo& tensor, std::span<const std::byte> weights,
+                          std::span<const float> input) {
+    if (tensor.dimensions.size() < 2)
+        throw std::invalid_argument("matvec exige tensor com dimensoes [K, M]: " + tensor.name);
+    if (tensor.dimensions[0] > std::numeric_limits<std::size_t>::max())
+        throw std::invalid_argument("largura de matvec excede limite: " + tensor.name);
+    const auto width = static_cast<std::size_t>(tensor.dimensions[0]);
+    std::uint64_t rows64 = 1;
+    for (std::size_t i = 1; i < tensor.dimensions.size(); ++i) {
+        const auto dimension = tensor.dimensions[i];
+        if (dimension != 0 && rows64 > std::numeric_limits<std::uint64_t>::max() / dimension)
+            throw std::invalid_argument("dimensoes de saida excedem limite: " + tensor.name);
+        rows64 *= dimension;
+    }
+    if (width != input.size())
+        throw std::invalid_argument("tamanho do vetor nao corresponde a dimensao K: " + tensor.name);
+    if (rows64 > std::numeric_limits<std::size_t>::max())
+        throw std::invalid_argument("quantidade de linhas excede limite: " + tensor.name);
+
+    MatVecPlan plan;
+    plan.tensor = &tensor;
+    plan.weights = weights;
+    plan.input = input;
+    plan.width = width;
+    plan.rows = static_cast<std::size_t>(rows64);
+    if (tensor.type == 12 || tensor.type == 13 || tensor.type == 14) {
+        if (width % 256 != 0)
+            throw std::invalid_argument("K precisa ser multiplo de 256 para Q4_K/Q5_K/Q6_K: " + tensor.name);
+        plan.block_bytes = tensor.type == 12 ? 144 : tensor.type == 13 ? 176 : 210;
+        plan.blocks_per_row = width / 256;
+        plan.bytes_per_row = plan.blocks_per_row * plan.block_bytes;
+    } else if (tensor.type == 8) {
+        if (width % 32 != 0) throw std::invalid_argument("K precisa ser multiplo de 32 para Q8_0: " + tensor.name);
+        plan.block_bytes = 34;
+        plan.blocks_per_row = width / 32;
+        plan.bytes_per_row = plan.blocks_per_row * plan.block_bytes;
+    } else if (tensor.type == 0 || tensor.type == 1 || tensor.type == 30) {
+        const auto scalar_bytes = tensor.type == 0 ? std::size_t{4} : std::size_t{2};
+        if (width > std::numeric_limits<std::size_t>::max() / scalar_bytes)
+            throw std::invalid_argument("linha de tensor excede limite: " + tensor.name);
+        plan.bytes_per_row = width * scalar_bytes;
+    } else {
+        throw std::invalid_argument("matvec CPU ainda nao suporta o tipo " + tensor_type_name(tensor.type));
+    }
+    if (plan.bytes_per_row != 0 && plan.rows > weights.size() / plan.bytes_per_row)
+        throw std::invalid_argument("buffer de pesos menor que o tensor: " + tensor.name);
+    if (tensor.type == 12) {
+        plan.q8k_input.resize(plan.blocks_per_row);
+        for (std::size_t block = 0; block < plan.blocks_per_row; ++block) {
+            const auto input_block = std::span<const float, 256>(input.data() + block * 256, 256);
+            plan.q8k_input[block] = quantize_q8_k(input_block);
+        }
+    }
+    plan.output.resize(plan.rows);
+    return plan;
+}
+
+float calculate_matvec_row(const MatVecPlan& plan, std::size_t row) {
+    float sum = 0.0f;
+    const auto row_offset = row * plan.bytes_per_row;
+    if (plan.tensor->type == 12 || plan.tensor->type == 13 || plan.tensor->type == 14) {
+        std::array<float, 256> decoded{};
+        for (std::size_t block = 0; block < plan.blocks_per_row; ++block) {
+            const auto offset = row_offset + block * plan.block_bytes;
+            const auto quant_block = plan.weights.subspan(offset, plan.block_bytes);
+            if (plan.tensor->type == 12) {
+                const auto fixed_block = std::span<const std::byte, 144>(quant_block.data(), 144);
+                sum += dot_q4_k_q8_k(fixed_block, plan.q8k_input[block]);
+                continue;
+            } else if (plan.tensor->type == 13) dequantize_q5_k(quant_block, decoded);
+            else dequantize_q6_k(quant_block, decoded);
+            const auto input_offset = block * 256;
+            for (std::size_t i = 0; i < 256; ++i) sum += decoded[i] * plan.input[input_offset + i];
+        }
+    } else if (plan.tensor->type == 8) {
+        std::array<float, 32> decoded{};
+        for (std::size_t block = 0; block < plan.blocks_per_row; ++block) {
+            dequantize_q8_0(plan.weights.subspan(row_offset + block * plan.block_bytes, plan.block_bytes), decoded);
+            const auto input_offset = block * 32;
+            for (std::size_t i = 0; i < 32; ++i) sum += decoded[i] * plan.input[input_offset + i];
+        }
+    } else if (plan.tensor->type == 0) {
+        for (std::size_t i = 0; i < plan.input.size(); ++i)
+            sum += std::bit_cast<float>(read_u32(plan.weights, row_offset + i * 4)) * plan.input[i];
+    } else {
+        for (std::size_t i = 0; i < plan.input.size(); ++i) {
+            const auto offset = row_offset + i * 2;
+            const auto bits = static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(plan.weights[offset])) |
+                              static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(plan.weights[offset + 1]) << 8);
+            sum += (plan.tensor->type == 30 ? bfloat16_to_float(bits) : half_to_float(bits)) * plan.input[i];
+        }
+    }
+    return sum;
+}
+
 } // namespace
 
 std::size_t cpu_worker_count() { return cpu_executor().worker_count(); }
@@ -207,90 +315,41 @@ std::size_t cpu_worker_count() { return cpu_executor().worker_count(); }
 std::vector<float> cpu_matvec(const TensorInfo& tensor,
                               std::span<const std::byte> weights,
                               std::span<const float> input) {
-    if (tensor.dimensions.size() < 2)
-        throw std::invalid_argument("matvec exige tensor com dimensoes [K, M]: " + tensor.name);
-    const auto width = tensor.dimensions[0];
-    std::uint64_t rows = 1;
-    for (std::size_t i = 1; i < tensor.dimensions.size(); ++i) {
-        const auto dimension = tensor.dimensions[i];
-        if (dimension != 0 && rows > std::numeric_limits<std::uint64_t>::max() / dimension)
-            throw std::invalid_argument("dimensoes de saida excedem limite: " + tensor.name);
-        rows *= dimension;
-    }
-    if (width != input.size())
-        throw std::invalid_argument("tamanho do vetor nao corresponde a dimensao K: " + tensor.name);
-    std::size_t bytes_per_row{};
-    std::size_t blocks_per_row{};
-    std::size_t block_bytes{};
-    if (tensor.type == 12 || tensor.type == 13 || tensor.type == 14) {
-        if (width % 256 != 0)
-            throw std::invalid_argument("K precisa ser multiplo de 256 para Q4_K/Q5_K/Q6_K: " + tensor.name);
-        block_bytes = tensor.type == 12 ? 144 : tensor.type == 13 ? 176 : 210;
-        blocks_per_row = static_cast<std::size_t>(width / 256);
-        bytes_per_row = blocks_per_row * block_bytes;
-    } else if (tensor.type == 8) {
-        if (width % 32 != 0) throw std::invalid_argument("K precisa ser multiplo de 32 para Q8_0: " + tensor.name);
-        block_bytes = 34;
-        blocks_per_row = static_cast<std::size_t>(width / 32);
-        bytes_per_row = blocks_per_row * block_bytes;
-    } else if (tensor.type == 0 || tensor.type == 1 || tensor.type == 30) {
-        const auto scalar_bytes = tensor.type == 0 ? std::size_t{4} : std::size_t{2};
-        if (width > std::numeric_limits<std::size_t>::max() / scalar_bytes)
-            throw std::invalid_argument("linha de tensor excede limite: " + tensor.name);
-        bytes_per_row = static_cast<std::size_t>(width) * scalar_bytes;
-    } else {
-        throw std::invalid_argument("matvec CPU ainda nao suporta o tipo " + tensor_type_name(tensor.type));
-    }
-    if (bytes_per_row != 0 && rows > static_cast<std::uint64_t>(weights.size() / bytes_per_row))
-        throw std::invalid_argument("buffer de pesos menor que o tensor: " + tensor.name);
-
-    std::vector<Q8KBlock> q8k_input;
-    if (tensor.type == 12) {
-        q8k_input.resize(blocks_per_row);
-        for (std::size_t block = 0; block < blocks_per_row; ++block) {
-            const auto input_block = std::span<const float, 256>(input.data() + block * 256, 256);
-            q8k_input[block] = quantize_q8_k(input_block);
-        }
-    }
-    std::vector<float> output(static_cast<std::size_t>(rows), 0.0f);
-    cpu_executor().parallel_for(output.size(), [&](std::size_t row) {
-        float sum = 0.0f;
-        const auto row_offset = row * bytes_per_row;
-        if (tensor.type == 12 || tensor.type == 13 || tensor.type == 14) {
-            std::array<float, 256> decoded{};
-            for (std::size_t block = 0; block < blocks_per_row; ++block) {
-                const auto offset = row_offset + block * block_bytes;
-                const auto quant_block = weights.subspan(offset, block_bytes);
-                if (tensor.type == 12) {
-                    const auto fixed_block = std::span<const std::byte, 144>(quant_block.data(), 144);
-                    sum += dot_q4_k_q8_k(fixed_block, q8k_input[block]);
-                    continue;
-                } else if (tensor.type == 13) dequantize_q5_k(quant_block, decoded);
-                else dequantize_q6_k(quant_block, decoded);
-                const auto input_offset = block * 256;
-                for (std::size_t i = 0; i < 256; ++i) sum += decoded[i] * input[input_offset + i];
-            }
-        } else if (tensor.type == 8) {
-            std::array<float, 32> decoded{};
-            for (std::size_t block = 0; block < blocks_per_row; ++block) {
-                dequantize_q8_0(weights.subspan(row_offset + block * block_bytes, block_bytes), decoded);
-                const auto input_offset = block * 32;
-                for (std::size_t i = 0; i < 32; ++i) sum += decoded[i] * input[input_offset + i];
-            }
-        } else if (tensor.type == 0) {
-            for (std::size_t i = 0; i < input.size(); ++i)
-                sum += std::bit_cast<float>(read_u32(weights, row_offset + i * 4)) * input[i];
-        } else {
-            for (std::size_t i = 0; i < input.size(); ++i) {
-                const auto offset = row_offset + i * 2;
-                const auto bits = static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(weights[offset])) |
-                                  static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(weights[offset + 1]) << 8);
-                sum += (tensor.type == 30 ? bfloat16_to_float(bits) : half_to_float(bits)) * input[i];
-            }
-        }
-        output[row] = sum;
+    auto plan = prepare_matvec(tensor, weights, input);
+    cpu_executor().parallel_for(plan.rows, [&](std::size_t row) {
+        plan.output[row] = calculate_matvec_row(plan, row);
     });
-    return output;
+    return std::move(plan.output);
+}
+
+std::vector<std::vector<float>> cpu_matvec_batch(std::span<const CpuMatVecRequest> requests,
+                                                 std::span<const float> input) {
+    if (requests.empty()) return {};
+    std::vector<MatVecPlan> plans;
+    std::vector<std::size_t> row_offsets;
+    plans.reserve(requests.size());
+    row_offsets.reserve(requests.size() + 1);
+    row_offsets.push_back(0);
+    std::size_t total_rows = 0;
+    for (const auto& request : requests) {
+        if (!request.tensor) throw std::invalid_argument("requisicao de matvec sem tensor");
+        auto plan = prepare_matvec(*request.tensor, request.weights, input);
+        if (plan.rows > std::numeric_limits<std::size_t>::max() - total_rows)
+            throw std::invalid_argument("quantidade de linhas de matvec em lote excede limite");
+        total_rows += plan.rows;
+        row_offsets.push_back(total_rows);
+        plans.push_back(std::move(plan));
+    }
+    cpu_executor().parallel_for(total_rows, [&](std::size_t flat_row) {
+        const auto upper = std::upper_bound(row_offsets.begin(), row_offsets.end(), flat_row);
+        const auto index = static_cast<std::size_t>(std::distance(row_offsets.begin(), upper) - 1);
+        const auto row = flat_row - row_offsets[index];
+        plans[index].output[row] = calculate_matvec_row(plans[index], row);
+    });
+    std::vector<std::vector<float>> outputs;
+    outputs.reserve(plans.size());
+    for (auto& plan : plans) outputs.push_back(std::move(plan.output));
+    return outputs;
 }
 
 std::vector<float> cpu_embedding(const TensorInfo& tensor,

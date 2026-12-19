@@ -335,9 +335,31 @@ std::vector<std::vector<float>> QwenRuntime::matvec_batch(
             return std::move(*outputs);
         }
     }
-    std::vector<std::vector<float>> outputs;
-    outputs.reserve(names.size());
-    for (const auto& name : names) outputs.push_back(matvec(name, input));
+
+    std::vector<std::vector<float>> outputs(names.size());
+    std::vector<CpuMatVecRequest> cpu_requests;
+    std::vector<std::size_t> cpu_output_indices;
+    cpu_requests.reserve(names.size());
+    cpu_output_indices.reserve(names.size());
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto& item = tensor(names[i]);
+        const auto data = model_.tensor_data(item);
+        if (vulkan_) {
+            if (auto output = vulkan_->try_matvec(item, data, input)) {
+                ++gpu_single_matvec_calls_;
+                outputs[i] = std::move(*output);
+                continue;
+            }
+        }
+        cpu_requests.push_back({&item, data});
+        cpu_output_indices.push_back(i);
+    }
+    if (!cpu_requests.empty()) {
+        auto cpu_outputs = cpu_matvec_batch(cpu_requests, input);
+        cpu_matvec_fallbacks_ += cpu_requests.size();
+        for (std::size_t i = 0; i < cpu_outputs.size(); ++i)
+            outputs[cpu_output_indices[i]] = std::move(cpu_outputs[i]);
+    }
     return outputs;
 }
 

@@ -102,6 +102,21 @@ void test_cpu_matvec_f32() {
     const auto output = ynix_ai_engine::cpu_matvec(tensor, bytes, input);
     near(output[0], 17, 1e-6f, "F32 matvec row zero incorrect");
     near(output[1], 39, 1e-6f, "F32 matvec row one incorrect");
+
+    constexpr std::size_t batch_rows = 160;
+    std::vector<float> large_weights(batch_rows * 2);
+    for (std::size_t i = 0; i < large_weights.size(); ++i)
+        large_weights[i] = static_cast<float>(static_cast<int>(i % 17) - 8) * 0.125f;
+    std::vector<std::byte> large_bytes(large_weights.size() * sizeof(float));
+    std::memcpy(large_bytes.data(), large_weights.data(), large_bytes.size());
+    const ynix_ai_engine::TensorInfo large_tensor{"large_dense", {2, batch_rows}, 0, 0};
+    const std::array<ynix_ai_engine::CpuMatVecRequest, 3> requests{{
+        {&large_tensor, large_bytes}, {&large_tensor, large_bytes}, {&large_tensor, large_bytes}}};
+    const auto batched = ynix_ai_engine::cpu_matvec_batch(requests, input);
+    require(batched.size() == requests.size(), "CPU batched matvec returned wrong projection count");
+    const auto large_reference = ynix_ai_engine::cpu_matvec(large_tensor, large_bytes, input);
+    for (const auto& result : batched)
+        require(result == large_reference, "parallel CPU batched matvec differs from independent projections");
 }
 
 void test_cpu_bf16_paths() {
@@ -173,6 +188,12 @@ void test_cpu_quantized_matvec() {
         const ynix_ai_engine::TensorInfo tensor{"cpu_quantized", {width, rows}, type, 0};
         const auto actual = ynix_ai_engine::cpu_matvec(tensor, weights, input);
         require(actual.size() == rows, "CPU quantized GEMV returned wrong width");
+        const std::array<ynix_ai_engine::CpuMatVecRequest, 3> requests{{
+            {&tensor, weights}, {&tensor, weights}, {&tensor, weights}}};
+        const auto batched = ynix_ai_engine::cpu_matvec_batch(requests, input);
+        require(batched.size() == requests.size(), "quantized CPU batch returned wrong projection count");
+        for (const auto& result : batched)
+            require(result == actual, "quantized CPU batch differs from independent matvec");
         for (std::size_t row = 0; row < rows; ++row) {
             float expected = 0.0f;
             std::array<float, 256> decoded{};

@@ -51,7 +51,7 @@ void usage() {
               << "  \"Ynix AI Engine\" score-raw <modelo.gguf> <prompt_chatml> [top_k] [suffix_token_ids_csv]\n"
               << "  \"Ynix AI Engine\" dump-logits-raw <modelo.gguf> <prompt|-> <suffix_token_ids_csv> <saida.f32> [--context N]\n"
               << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids] [--gpu-memory-limit-mib MiB]\n"
-              << "  \"Ynix AI Engine\" benchmark <modelo.gguf> <prompt> [max_tokens=32] [runs=3]\n"
+              << "  \"Ynix AI Engine\" benchmark <modelo.gguf> <prompt> [max_tokens=32] [runs=3] [--gpu-memory-limit-mib MiB]\n"
               << "  \"Ynix AI Engine\" vulkan-info\n"
               << "  \"Ynix AI Engine\" diagnostics\n";
 }
@@ -261,7 +261,7 @@ int run(int argc, char** argv) {
             if (max_tokens == 0 || runs == 0 || runs > 100)
                 throw std::invalid_argument("max_tokens e runs devem ser positivos; runs nao pode exceder 100");
 
-            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2])};
+            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096, gpu_memory_limit_bytes(argc, argv, 6)};
             ynix_ai_engine::GenerationOptions options;
             options.max_tokens = max_tokens;
             options.temperature = 0.0f;
@@ -272,6 +272,9 @@ int run(int argc, char** argv) {
             decode_rates.reserve(runs);
 
             std::cout << "Deterministic greedy benchmark; one model instance, " << runs << " run(s).\n";
+            if (gpu_memory_limit_bytes(argc, argv, 6) > 0)
+                std::cout << "Configured Vulkan weight-cache limit: "
+                          << gpu_memory_limit_bytes(argc, argv, 6) / (1024 * 1024) << " MiB\n";
             std::cout << "Run\tPrompt tokens/s\tDecode tokens/s\tPrompt seconds\tDecode seconds"
                          "\tVulkan batches\tFused MLP\tVulkan singles\tCPU fallbacks\n";
             for (std::size_t run_index = 0; run_index < runs; ++run_index) {

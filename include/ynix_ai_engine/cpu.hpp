@@ -16,6 +16,15 @@ std::vector<float> cpu_matvec(const TensorInfo& tensor,
                               std::span<const std::byte> weights,
                               std::span<const float> input);
 
+struct CpuMatVecRequest {
+    const TensorInfo* tensor{};
+    std::span<const std::byte> weights;
+};
+
+// Executes independent projections sharing the same activation in one CPU work pass.
+std::vector<std::vector<float>> cpu_matvec_batch(std::span<const CpuMatVecRequest> requests,
+                                                 std::span<const float> input);
+
 std::vector<float> cpu_embedding(const TensorInfo& tensor,
                                  std::span<const std::byte> weights,
                                  std::uint32_t token_id);
