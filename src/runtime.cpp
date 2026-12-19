@@ -333,6 +333,29 @@ std::vector<std::vector<float>> QwenRuntime::matvec_batch(
     return outputs;
 }
 
+std::vector<float> QwenRuntime::matvec_swiglu_down(
+    const std::string& prefix, std::span<const float> input) const {
+    const auto& gate = tensor(prefix + "ffn_gate.weight");
+    const auto& up = tensor(prefix + "ffn_up.weight");
+    const auto& down = tensor(prefix + "ffn_down.weight");
+    if (vulkan_) {
+        if (auto output = vulkan_->try_swiglu_down(
+                gate, model_.tensor_data(gate), up, model_.tensor_data(up),
+                down, model_.tensor_data(down), input)) {
+            ++gpu_batch_submissions_;
+            ++gpu_fused_mlp_submissions_;
+            return std::move(*output);
+        }
+    }
+    auto gate_up = matvec_batch({prefix + "ffn_gate.weight", prefix + "ffn_up.weight"}, input);
+    auto gate_values = std::move(gate_up[0]);
+    auto up_values = std::move(gate_up[1]);
+    if (gate_values.size() != up_values.size()) throw std::runtime_error("gate e up com tamanhos diferentes");
+    cpu_silu(gate_values);
+    for (std::size_t i = 0; i < gate_values.size(); ++i) gate_values[i] *= up_values[i];
+    return matvec(prefix + "ffn_down.weight", gate_values);
+}
+
 std::vector<float> QwenRuntime::forward_qwen35_recurrent(std::size_t layer,
                                                          std::span<const float> normalized) {
     const auto prefix = "blk." + std::to_string(layer) + ".";
@@ -541,13 +564,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
         normalized = hidden;
         const auto ffn_norm = vector(prefix + "ffn_norm.weight");
         cpu_rms_norm(normalized, ffn_norm, config_.rms_norm_epsilon);
-        auto gate_up = matvec_batch({prefix + "ffn_gate.weight", prefix + "ffn_up.weight"}, normalized);
-        auto gate = std::move(gate_up[0]);
-        auto up = std::move(gate_up[1]);
-        if (gate.size() != up.size()) throw std::runtime_error("gate e up com tamanhos diferentes");
-        cpu_silu(gate);
-        for (std::size_t i = 0; i < gate.size(); ++i) gate[i] *= up[i];
-        auto down = matvec(prefix + "ffn_down.weight", gate);
+        auto down = matvec_swiglu_down(prefix, normalized);
         if (down.size() != ffn_residual.size()) throw std::runtime_error("saida MLP com largura inesperada");
         for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = ffn_residual[i] + down[i];
     }
@@ -591,6 +608,7 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     if (options.temperature < 0.0f) throw std::invalid_argument("temperature nao pode ser negativa");
     if (!(options.top_p > 0.0f && options.top_p <= 1.0f)) throw std::invalid_argument("top_p deve estar em (0, 1]");
     gpu_batch_submissions_ = 0;
+    gpu_fused_mlp_submissions_ = 0;
     gpu_single_matvec_calls_ = 0;
     cpu_matvec_fallbacks_ = 0;
     reset();
@@ -639,6 +657,7 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     result.text = sanitize_utf8_prefix(result.text, true, all_consumed);
     result.decode_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - decode_start).count();
     result.gpu_batch_submissions = gpu_batch_submissions_;
+    result.gpu_fused_mlp_submissions = gpu_fused_mlp_submissions_;
     result.gpu_single_matvec_calls = gpu_single_matvec_calls_;
     result.cpu_matvec_fallbacks = cpu_matvec_fallbacks_;
     return result;

@@ -224,6 +224,7 @@ int run(int argc, char** argv) {
                           << "  Decode: " << result.token_ids.size() << " tokens in " << result.decode_seconds
                           << " s (" << decode_rate << " tokens/s)\n"
                           << "  Vulkan batch submissions: " << result.gpu_batch_submissions << '\n'
+                          << "  Fused Vulkan MLP submissions: " << result.gpu_fused_mlp_submissions << '\n'
                           << "  Vulkan single matvec calls: " << result.gpu_single_matvec_calls << '\n'
                           << "  CPU matvec fallbacks: " << result.cpu_matvec_fallbacks;
             }
@@ -253,7 +254,7 @@ int run(int argc, char** argv) {
 
             std::cout << "Deterministic greedy benchmark; one model instance, " << runs << " run(s).\n";
             std::cout << "Run\tPrompt tokens/s\tDecode tokens/s\tPrompt seconds\tDecode seconds"
-                         "\tVulkan batches\tVulkan singles\tCPU fallbacks\n";
+                         "\tVulkan batches\tFused MLP\tVulkan singles\tCPU fallbacks\n";
             for (std::size_t run_index = 0; run_index < runs; ++run_index) {
                 const auto result = runtime.generate({{"user", argv[3]}}, options);
                 if (run_index == 0) expected_ids = result.token_ids;
@@ -268,7 +269,8 @@ int run(int argc, char** argv) {
                 std::cout << (run_index + 1) << '\t' << std::fixed << std::setprecision(2)
                           << prompt_rate << '\t' << decode_rate << '\t'
                           << result.prefill_seconds << '\t' << result.decode_seconds << '\t'
-                          << result.gpu_batch_submissions << '\t' << result.gpu_single_matvec_calls << '\t'
+                          << result.gpu_batch_submissions << '\t' << result.gpu_fused_mlp_submissions << '\t'
+                          << result.gpu_single_matvec_calls << '\t'
                           << result.cpu_matvec_fallbacks << '\n';
                 if (run_index == 0) std::cout << "Sample response: " << result.text << '\n';
             }

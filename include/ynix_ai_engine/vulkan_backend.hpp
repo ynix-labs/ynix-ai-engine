@@ -40,6 +40,13 @@ public:
         std::span<const VulkanMatVecRequest> requests,
         std::span<const float> input);
 
+    // Runs gate/up GEMVs, SwiGLU activation, and the down GEMV in one queue submission.
+    std::optional<std::vector<float>> try_swiglu_down(
+        const TensorInfo& gate, std::span<const std::byte> gate_weights,
+        const TensorInfo& up, std::span<const std::byte> up_weights,
+        const TensorInfo& down, std::span<const std::byte> down_weights,
+        std::span<const float> input);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

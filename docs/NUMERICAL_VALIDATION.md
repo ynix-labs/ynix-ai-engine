@@ -14,6 +14,10 @@ Essa mudança, isoladamente, não resolveu a divergência do terceiro token do H
 
 O comparador agora solicita `n_probs` igual ao tamanho do vocabulário do GGUF, em vez de fixar 200.000 entradas. Isso permite comparar também o Qwen3.5, cujo vocabulário tem 248.320 tokens. No modelo `Huihui-Qwen3.5-4B-Claude-4.6-Opus-abliterated.Q4_K_M.gguf`, com prompt ChatML `Oi` seguido por `<think>`, os 248.320 logprobs foram comparados. O top ID coincidiu (`760`); a diferença da logprob líder foi `0,0173905`, o RMSE total `0,097666` e o erro absoluto máximo `0,479157`. Em geração greedy de oito tokens, os IDs e o texto coincidiram exatamente com a referência. Essa validação é curta, usa cache Vulkan limitado a 1 MiB e não cobre prompts longos.
 
+## Validação do MLP Vulkan fundido
+
+O kernel combinado executa projeções gate/up, SwiGLU e down em uma submissão. Um fixture Q4_K sintético compara a saída com os operadores CPU e passa com tolerância absoluta `2e-4`. Nos modelos completos, oito IDs greedy do Qwen2.5 coincidiram exatamente com a referência depois da mudança. O Qwen3 continua divergindo no terceiro ID como antes; o prefixo produzido pelo Ynix permaneceu estável. A fusão não fecha a validação numérica por camada nem substitui a comparação completa dos logits.
+
 ## 🔬 Procedimento
 
 - Modelos GGUF no diretório compartilhado `%USERPROFILE%\Documents\Models`.

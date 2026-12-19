@@ -53,9 +53,9 @@ cmake --build build-gcc --parallel
 
 Substitua os dois valores de exemplo por caminhos existentes no seu computador. Não é necessário usar esse formato se o CMake já encontrar um compilador compatível.
 
-## Regenerar o shader Vulkan
+## Regenerar os shaders Vulkan
 
-O build normal usa o SPIR-V já incluído no código e não exige compilador GLSL. Para alterar o shader, instale `glslang` e execute:
+O build normal usa o SPIR-V já incluído no código e não exige compilador GLSL. Para alterar o GEMV ou a ativação SwiGLU fundida, instale `glslang` e execute o gerador dos dois shaders:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `

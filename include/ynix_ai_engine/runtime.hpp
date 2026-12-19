@@ -58,6 +58,7 @@ struct GenerationResult {
     double prefill_seconds{};
     double decode_seconds{};
     std::size_t gpu_batch_submissions{};
+    std::size_t gpu_fused_mlp_submissions{};
     std::size_t gpu_single_matvec_calls{};
     std::size_t cpu_matvec_fallbacks{};
 };
@@ -96,6 +97,7 @@ private:
     };
     std::vector<RecurrentLayerState> recurrent_states_;
     mutable std::size_t gpu_batch_submissions_{};
+    mutable std::size_t gpu_fused_mlp_submissions_{};
     mutable std::size_t gpu_single_matvec_calls_{};
     mutable std::size_t cpu_matvec_fallbacks_{};
 
@@ -105,6 +107,8 @@ private:
     std::vector<float> matvec(const std::string& name, std::span<const float> input) const;
     std::vector<std::vector<float>> matvec_batch(const std::vector<std::string>& names,
                                                 std::span<const float> input) const;
+    std::vector<float> matvec_swiglu_down(const std::string& prefix,
+                                          std::span<const float> input) const;
     std::vector<float> forward_qwen35_recurrent(std::size_t layer, std::span<const float> normalized);
     std::vector<float> forward_qwen35_attention(std::size_t layer, std::size_t position,
                                                std::span<const float> normalized);

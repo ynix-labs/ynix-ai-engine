@@ -375,6 +375,50 @@ void test_vulkan_scalar_weight_types() {
     }
 }
 
+void test_vulkan_fused_swiglu() {
+    std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
+    try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
+    catch (const std::exception& error) {
+        std::cout << "Vulkan fused MLP test skipped: " << error.what() << '\n';
+        return;
+    }
+    constexpr std::size_t width = 256;
+    constexpr std::size_t rows = 256;
+    constexpr std::size_t block_bytes = 144;
+    const auto make_weights = [](std::size_t row_count, std::uint16_t scale_bits, std::uint8_t quant) {
+        std::vector<std::byte> weights(row_count * block_bytes, std::byte{0});
+        for (std::size_t row = 0; row < row_count; ++row) {
+            auto* block = weights.data() + row * block_bytes;
+            block[0] = static_cast<std::byte>(scale_bits & 0xffu);
+            block[1] = static_cast<std::byte>(scale_bits >> 8u);
+            for (std::size_t i = 4; i < 12; ++i) block[i] = std::byte{1};
+            const auto packed = static_cast<std::uint8_t>(quant | (quant << 4u));
+            for (std::size_t i = 16; i < block_bytes; ++i) block[i] = static_cast<std::byte>(packed);
+        }
+        return weights;
+    };
+    const auto gate_weights = make_weights(rows, 0x1c00, 1); // 1/256 * q1
+    const auto up_weights = make_weights(rows, 0x1800, 2);   // 1/512 * q2 = 1/256
+    const auto down_weights = make_weights(width, 0x1c00, 1);
+    const ynix_ai_engine::TensorInfo gate{"fused_gate", {width, rows}, 12, 0};
+    const ynix_ai_engine::TensorInfo up{"fused_up", {width, rows}, 12, 0};
+    const ynix_ai_engine::TensorInfo down{"fused_down", {rows, width}, 12, 0};
+    std::array<float, width> ones{};
+    ones.fill(1.0f);
+    const auto actual = backend->try_swiglu_down(gate, gate_weights, up, up_weights,
+                                                  down, down_weights, ones);
+    require(actual.has_value(), "Vulkan fused SwiGLU path did not execute");
+    require(actual->size() == width, "Vulkan fused SwiGLU returned wrong output width");
+
+    auto gate_reference = ynix_ai_engine::cpu_matvec(gate, gate_weights, ones);
+    auto up_reference = ynix_ai_engine::cpu_matvec(up, up_weights, ones);
+    ynix_ai_engine::cpu_silu(gate_reference);
+    for (std::size_t i = 0; i < gate_reference.size(); ++i) gate_reference[i] *= up_reference[i];
+    const auto expected = ynix_ai_engine::cpu_matvec(down, down_weights, gate_reference);
+    for (std::size_t i = 0; i < actual->size(); ++i)
+        near((*actual)[i], expected[i], 2e-4f, "fused Vulkan SwiGLU differs from CPU reference");
+}
+
 void test_cpu_load_fp16_subnormals() {
     const std::array<std::uint16_t, 3> bits{0x0001, 0x0200, 0x8001};
     std::array<std::byte, sizeof(bits)> bytes{};
@@ -671,6 +715,7 @@ int main() {
         test_cpu_quantized_matvec();
         test_vulkan_quantized_matvec();
         test_vulkan_scalar_weight_types();
+        test_vulkan_fused_swiglu();
         test_cpu_load_fp16_subnormals();
         test_transformer_ops();
         test_gqa_kv_cache();

@@ -50,7 +50,20 @@ Em cinco execuções por configuração (a primeira excluída da média), compar
 | 128 (atual) | 5,52 tokens/s | 6,92 tokens/s |
 | 256 | 5,47 tokens/s | 6,85 tokens/s |
 
-O resultado aponta que o tamanho do grupo não é o gargalo dominante: o melhor valor ficou cerca de 1% acima de 256 lanes, dentro da variação observada. O decode continua aproximadamente 3,8 vezes mais lento que a referência no Qwen3 e 3,5 vezes no Qwen2.5. Reduzir submissões e esperas entre operações dependentes exige um caminho fundido por camada; isso ainda não está implementado.
+O resultado aponta que o tamanho do grupo não é o gargalo dominante: o melhor valor ficou cerca de 1% acima de 256 lanes, dentro da variação observada. A fusão do MLP foi implementada depois desta varredura; as sincronizações de atenção e as operações CPU/GPU restantes ainda limitam o decode.
+
+### MLP SwiGLU fundido na GPU
+
+O caminho Vulkan agora executa gate/up, a ativação SwiGLU e down em uma única submissão, usando buffer temporário device-local. O caminho anterior continua como fallback para formatos incompatíveis ou falha de alocação. A comparação greedy confirmou os oito IDs do Qwen2.5 exatamente contra `llama-server`; no Qwen3, a sequência permaneceu igual ao comportamento anterior, incluindo a divergência conhecida no terceiro ID. Não houve fallback de GEMV para CPU.
+
+Benchmark da mesma RX 580, shader de 128 lanes, prompt `Oi`, oito tokens greedy e cinco execuções por modelo (primeira execução excluída da média):
+
+| Modelo | Decode antes | Decode com MLP fundido | Variação | GEMVs Vulkan antes/depois | MLPs fundidos por execução |
+|---|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B | 5,52 tokens/s | 5,73 tokens/s | +3,8% | 1.168 / 880 | 288 |
+| Qwen2.5 Coder 3B | 6,92 tokens/s | 7,36 tokens/s | +6,4% | 2.701 / 2.035 | 666 |
+
+O resultado reduz em cerca de 25% as chamadas isoladas de GEMV no benchmark e melhora o decode nos dois modelos. Como a amostra é curta, essa taxa ainda requer confirmação com respostas longas; o MLP fundido não fecha a diferença para a referência Vulkan.
 
 ## Verificação do GEMV Vulkan paralelo
 
