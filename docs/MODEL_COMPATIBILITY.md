@@ -42,12 +42,12 @@ Os 14 arquivos de `models/language` passaram por `inspect --validate`: o formato
 | gemma-3-4b-it-Q4_K_M | `gemma3` | válido, 444 tensores | não suportada | implementar Gemma 3 |
 | Holo1.5-3B.mmproj-Q8_0 | `clip` | válido, 519 tensores | não é um modelo textual independente | implementar encoder visual e integração multimodal |
 | Holo1.5-3B.Q4_K_M | `qwen2vl` | válido, 435 tensores | não suportada | implementar Qwen2-VL e entrada de imagens |
-| Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M | `qwen3` | válido, 398 tensores | gera respostas curtas | oito tokens gerados; IDs greedy iniciais conferidos; validar distribuição completa, respostas longas e terminadores |
+| Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M | `qwen3` | válido, 398 tensores | resposta curta legível; IDs divergem no 3º token | `Oi! 😊 Como vai? 😊` coincide no texto; Ynix divide o emoji em dois tokens e a referência usa um; ambos encerram com ID `151645`; validar outras posições e respostas longas |
 | Llama-3.2-1B-Instruct-Q4_K_M | `llama` | válido, 147 tensores | não suportada | implementar Llama |
 | MiniCPM5-1B-Q4_K_M | `llama` | válido, 219 tensores | não suportada | conferir o mapeamento da variante MiniCPM5 e implementar Llama |
 | Phi-4-mini-instruct-Q4_K_M | `phi3` | válido, 196 tensores | não suportada | implementar Phi-3/Phi-4-mini |
-| Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M | `qwen2` | válido, 434 tensores | gera respostas curtas | oito tokens gerados; IDs greedy iniciais conferidos; validar distribuição completa, respostas longas e terminadores |
-| Qwen3-4B-Instruct-2507-Q4_K_M | `qwen3` | válido, 398 tensores | gera respostas curtas | quatro IDs greedy iniciais conferidos; validar distribuição completa e respostas longas |
+| Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M | `qwen2` | válido, 434 tensores | gera respostas curtas | 11 IDs greedy iguais à referência; resposta `Olá! Como posso ajudar você hoje?`; encerra com EOS `151645`; validar respostas longas |
+| Qwen3-4B-Instruct-2507-Q4_K_M | `qwen3` | válido, 398 tensores | gera respostas curtas | validação histórica de quatro IDs; repetir comparação passo a passo com o binário de referência atual |
 | Qwen3.5-4B-Q4_K_M | `qwen35` | válido, 426 tensores | funcional, validação inicial | geração legível; logits do fixture pequeno conferidos; comparar esta variante com referência |
 | Qwen3.5-4B.mmproj-F16 | `clip` | válido, 298 tensores | não é um modelo textual independente | implementar encoder visual e integração multimodal |
 
@@ -66,10 +66,10 @@ Os 14 arquivos de `models/language` passaram por `inspect --validate`: o formato
 - **Tokenizer:** 23 prompts comparados com `llama-tokenize` em cada um de três modelos (Qwen3, Qwen2.5 e Qwen3.5; 69 pares), incluindo ASCII, acentos, emoji, CJK, pontuação, espaços repetidos, números, contrações e ChatML com quebras reais. Os IDs coincidiram nessa amostra. O comparador externo é opcional e não é dependência do build nem do runtime.
 - **Q4_K/Q6_K:** 1.012 blocos reais de cada GGUF-alvo comparados com os decodificadores de referência; erro absoluto máximo observado nos valores decodificados: `0`.
 - **Templates:** corrigida a interpretação de uma concatenação Jinja dinâmica como texto literal de mensagem de sistema no Qwen3; há teste de regressão. A mensagem de sistema estática do Qwen2.5 continua sendo aplicada.
-- **Qwen3 Huihui, prompt `Oi`:** quatro IDs greedy iguais à referência (`81096 0 26525 232`). A logprob do token líder foi `-0,050627` no Ynix e `-0,034825` na referência.
-- **Qwen2.5 Coder 3B, prompt `Oi`:** quatro IDs greedy iguais à referência (`42719 1953 0 45674`). A logprob do token líder foi `-0,139399` no Ynix e `-0,139152` na referência.
+- **Qwen3 Huihui, geração CLI, prompt `Oi`:** comparação passo a passo com prompt de 9 IDs igual nos dois runtimes. A primeira diferença ocorre no 3º token: Ynix `26525`, referência `232`; após essa diferença, ambos decodificam o mesmo texto curto e terminam com ID `151645`. O primeiro token líder coincide (`81096`); logprob Ynix `-0,050627`, referência `-0,034825`.
+- **Qwen2.5 Coder 3B, geração CLI, prompt `Oi` com mensagem de sistema do template:** os 11 IDs coincidiram (`42719 1953 0 45674 1133 704 86059 277 24709 73158 30`); texto `Olá! Como posso ajudar você hoje?`; fim de turno `151645`. A logprob do primeiro token líder foi `-0,139399` no Ynix e `-0,139152` na referência.
 - **Vulkan na RX 580:** GEMV Q4_K/Q6_K comparado com a CPU em fixtures sintéticas; os dois GGUF-alvo também geraram oito tokens pelo backend Vulkan, sem fallback de GEMV para CPU.
-- **Fallback CPU com limite Vulkan de `1 MiB`:** o primeiro ID gerado para `Oi` coincidiu com a referência nos dois modelos (Qwen3 Huihui `81096`; Qwen2.5 Coder `42719`). Isso testa o caminho CPU real, mas não mede pressão de VRAM nem velocidade.
+- **Orçamento Vulkan de `1 MiB`:** o primeiro ID gerado para `Oi` coincidiu com a referência nos dois modelos (Qwen3 Huihui `81096`; Qwen2.5 Coder `42719`). Tensores maiores que o limite recorrem à CPU; tensores menores ainda podem permanecer na GPU, portanto isso não é modo exclusivamente CPU nem mede pressão real de VRAM.
 - **Logits GPU/CPU:** os 151.936 logits coincidiram de perto para o prefixo testado; os detalhes e os limites dessa comparação estão na [validação numérica](NUMERICAL_VALIDATION.md).
 - **Suíte `core`:** passou após a correção do extrator dinâmico de template, além das correções anteriores para subnormais FP16 e metadados GGUF com sinal.
 

@@ -36,13 +36,13 @@ Para comparar uma distribuição completa, use o comparador opcional (ele chama 
 
 | Modelo | Prompt | IDs Ynix | IDs llama.cpp | Resultado |
 | --- | --- | --- | --- | --- |
-| Huihui-Qwen3-4B-Instruct-2507-Abliterated Q4_K_M | `Oi`, prompt ChatML literal | `81096 0 26525 232` | `81096 0 26525 232` | 4 IDs greedy iguais; texto `Oi! 😊` |
-| Qwen3-4B-Instruct-2507 Q4_K_M | `Oi`, prompt ChatML literal | `81096 0 26525 232` | `81096 0 26525 232` | 4 IDs greedy iguais; texto `Oi! 😊` |
-| Qwen2.5-Coder-3B-Instruct-Abliterated Q4_K_M | `Oi`, template do modelo | `42719 1953 0 45674` | `42719 1953 0 45674` | 4 IDs greedy iguais; texto `Olá! Como` |
+| Huihui-Qwen3-4B-Instruct-2507-Abliterated Q4_K_M | `Oi`, prompt ChatML literal | `81096 0 26525 232` | `81096 0 26525 232` | comparação histórica de 4 IDs; substituída pela rodada passo a passo abaixo |
+| Qwen3-4B-Instruct-2507 Q4_K_M | `Oi`, prompt ChatML literal | `81096 0 26525 232` | `81096 0 26525 232` | comparação histórica de 4 IDs; repetir com referência atual |
+| Qwen2.5-Coder-3B-Instruct-Abliterated Q4_K_M | `Oi`, template do modelo | `11 IDs iguais` | `11 IDs iguais` | `Olá! Como posso ajudar você hoje?`; EOS `151645` |
 
 ### Correção do template Qwen3
 
-O extrator de mensagem padrão identificava um trecho de concatenação Jinja (`messages[0].content`) como se fosse texto estático. A CLI acabava avaliando um prompt diferente do endpoint de referência. O extrator agora aceita somente texto literal e ignora essa expressão dinâmica. Um teste automatizado cobre esse caso. Após a correção, a sequência greedy de quatro IDs coincide nos dois arquivos Qwen3 acima.
+O extrator de mensagem padrão identificava um trecho de concatenação Jinja (`messages[0].content`) como se fosse texto estático. A CLI acabava avaliando um prompt diferente do endpoint de referência. O extrator agora aceita somente texto literal e ignora essa expressão dinâmica; um teste automatizado cobre esse caso. A comparação antiga de quatro IDs para Qwen3 foi posteriormente contradita pelo teste greedy passo a passo com a versão atual do `llama-server`: os dois primeiros IDs coincidem e o terceiro diverge. O Qwen2.5 Coder coincide nos 11 IDs de sua resposta curta.
 
 ### Correção da pré-tokenização Qwen2
 
@@ -77,7 +77,7 @@ A diferença das logprobs líderes diminui nestas amostras com prefixos maiores,
 
 ## Vulkan
 
-O dispositivo enumerado pelo loader é `AMD Radeon RX 580 2048SP`; o driver informa 8 GiB de memória local. O shader de GEMV Q4_K/Q6_K passou comparação com a referência CPU em fixtures sintéticas (4 linhas, largura 256, tolerância absoluta `5e-4`). Após integrar o kernel, o caminho automático da CLI também gerou quatro IDs iguais à referência nos dois GGUF-alvo. O cache de pesos tem limite configurável; com `--gpu-memory-limit-mib 1`, ambos os modelos geraram o primeiro token pelo fallback CPU e coincidiram com a referência (`81096` no Qwen3 Huihui, `42719` no Qwen2.5 Coder). Isso valida esses casos de fallback, não pressão real de VRAM, desempenho em prompts longos nem o modo híbrido completo.
+O dispositivo enumerado pelo loader é `AMD Radeon RX 580 2048SP`; o driver informa 8 GiB de memória local. O shader de GEMV Q4_K/Q6_K passou comparação com a referência CPU em fixtures sintéticas (4 linhas, largura 256, tolerância absoluta `5e-4`). Na geração atual, Qwen2.5 Coder coincidiu por 11 IDs; Qwen3 Huihui divergiu no terceiro ID, mesmo que a resposta curta decodificada coincida. Com `--gpu-memory-limit-mib 1`, o primeiro ID coincidiu nos dois modelos. Um teste adicional do terceiro passo Qwen3, após os IDs comuns `81096 0`, encontrou o mesmo top ID (`26525`) com cache automático e com limite de 1 MiB; a referência escolheu `232`. Isso mostra que a divergência observada não é causada pelo limite de cache Vulkan, mas não localiza a operação exata.
 
 ### Logits completos: GPU versus CPU
 
@@ -116,6 +116,24 @@ Para Qwen2.5, passe no parâmetro `-Prompt` o template exato, incluindo a mensag
 | Qwen2.5-Coder-3B, template com sistema e `Oi` | `42719 / 42719` | `-0.1393989 / -0.1391521` | `0.0002468` | `0.2874554` | `0.4571257` | `1.0634295` |
 
 Os 151.936 tokens foram comparados em cada linha; os IDs do prompt coincidiram antes do forward. Os tokens líderes são estáveis, mas as diferenças da distribuição completa continuam grandes, em especial em tokens de menor probabilidade. O critério de paridade numérica permanece aberto. A validação ainda cobre somente uma posição por prompt e não localiza o primeiro estado divergente por camada.
+
+### Geração CLI, divergência por posição e encerramento
+
+`scripts/compare_reference_generation.ps1` compara a geração greedy do comando `generate` com `/completion`, após confirmar que os IDs do prompt coincidem. No Qwen2.5 Coder, os 11 IDs e o texto da resposta coincidiram; ambos encerraram com o token de fim de turno `151645`. No Huihui Qwen3, a divergência começa no terceiro ID: Ynix escolheu `26525` (prefixo UTF-8 do emoji) e a referência escolheu `232` (o emoji completo). Os dois caminhos decodificaram exatamente `Oi! 😊 Como vai? 😊` e terminaram com o token `151645`; Ynix precisou de dois IDs para o emoji e a referência usou um.
+
+Para o Qwen3, comparei também a distribuição completa depois do prefixo de resposta comum `81096 0`. O top ID do Ynix foi `26525`, o da referência `232`; o RMSE das logprobs dos 151.936 tokens foi `4,0174332` e o maior erro absoluto foi `30,373392`. Repetir com cache Vulkan automático e limitado a `1 MiB` produziu o mesmo top ID e RMSE (`4,0174182` no modo automático), então a diferença não vem dessa configuração de cache. Ainda falta localizar a primeira camada/operação divergente.
+
+Exemplo de comparação reproduzível do Qwen3:
+
+```powershell
+$referencePrompt = "<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n"
+.\scripts\compare_reference_generation.ps1 `
+  -ReferenceServerUrl "http://127.0.0.1:18082" `
+  -Model "caminho\Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf" `
+  -ReferencePrompt $referencePrompt -UserPrompt "Oi" -MaxTokens 16
+```
+
+Para Qwen2.5, o parâmetro `-ReferencePrompt` precisa incluir também a mensagem de sistema estática do template GGUF. A igualdade do texto gerado não substitui a igualdade dos IDs ou dos logits; os critérios de paridade numérica permanecem abertos.
 
 ### Logprobs históricas do arquivo comprimido
 

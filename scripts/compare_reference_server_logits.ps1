@@ -3,7 +3,9 @@
     [Parameter(Mandatory = $true)] [string] $Model,
     [string] $EngineExe = (Join-Path $PSScriptRoot '..\build-gcc\Ynix AI Engine.exe'),
     [string] $Prompt = "<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n",
-    [int] $Context = 256
+    [uint32[]] $SuffixTokenIds = @(),
+    [int] $Context = 256,
+    [uint32] $GpuMemoryLimitMiB = 1
 )
 
 $ErrorActionPreference = 'Continue'
@@ -26,20 +28,26 @@ $ynixIds = @(($idLine -replace '^IDs:\s*', '').Trim() -split '\s+' | ForEach-Obj
 if (($referenceIds -join ',') -ne ($ynixIds -join ',')) {
     throw "IDs de prompt diferentes.`nReferência: $($referenceIds -join ' ')`nYnix: $($ynixIds -join ' ')"
 }
-if ($referenceIds.Count -ge $Context) { throw "Prompt possui $($referenceIds.Count) tokens e excede contexto $Context." }
+$inputIds = @($referenceIds) + @($SuffixTokenIds)
+if ($inputIds.Count -ge $Context) { throw "Prefixo possui $($inputIds.Count) tokens e excede contexto $Context." }
 
 $workFile = Join-Path $env:TEMP ("ynix-reference-logits-{0}.f32" -f [guid]::NewGuid().ToString('N'))
 try {
-    $suffixIds = $referenceIds -join ','
-    & $EngineExe dump-logits-raw $Model '-' $suffixIds $workFile --context $Context --gpu-memory-limit-mib 1
+    $suffixIds = $inputIds -join ','
+    $dumpArguments = @('dump-logits-raw', $Model, '-', $suffixIds, $workFile, '--context', "$Context")
+    if ($GpuMemoryLimitMiB -gt 0) { $dumpArguments += @('--gpu-memory-limit-mib', "$GpuMemoryLimitMiB") }
+    & $EngineExe @dumpArguments
     if ($LASTEXITCODE -ne 0) { throw 'Ynix não conseguiu exportar os logits.' }
     $logitBytes = [IO.File]::ReadAllBytes($workFile)
     if (($logitBytes.Length % 4) -ne 0) { throw 'Arquivo Ynix não contém um vetor F32 válido.' }
     $vocabulary = [int]($logitBytes.Length / 4)
 
+    # With a continuation that begins a multibyte token, llama-server may omit
+    # the probability record if prediction stops before it flushes the bytes.
+    $referencePredict = if ($SuffixTokenIds.Count -gt 0) { 2 } else { 1 }
     $request = @{
-        prompt = $referenceIds
-        n_predict = 1
+        prompt = $inputIds
+        n_predict = $referencePredict
         temperature = 0
         top_k = 0
         top_p = 1
@@ -103,15 +111,17 @@ try {
     [pscustomobject]@{
         Model = [IO.Path]::GetFileName($Model)
         PromptTokenCount = $referenceIds.Count
+        SuffixTokenCount = $SuffixTokenIds.Count
         VocabularyEntries = $vocabulary
         ComparedEntries = $probabilities.Count
-        YnixGpuWeightCacheLimitMiB = 1
+        YnixGpuWeightCacheLimitMiB = if ($GpuMemoryLimitMiB -gt 0) { $GpuMemoryLimitMiB } else { 'automatic' }
         YnixTopId = $ynixTop
         ReferenceTopId = $referenceTop
         TopIdsMatch = ($ynixTop -eq $referenceTop)
         YnixTopLogProbability = [Math]::Round($ynixLogits[$ynixTop] - $ynixLogNormalizer, 7)
         ReferenceTopLogProbability = [Math]::Round($referenceMaximum, 7)
-        TopLogProbabilityAbsError = [Math]::Round([Math]::Abs(($ynixLogits[$referenceTop] - $ynixLogNormalizer) - $referenceMaximum), 7)
+        BestLogProbabilityAbsDiff = [Math]::Round([Math]::Abs(($ynixLogits[$ynixTop] - $ynixLogNormalizer) - $referenceMaximum), 7)
+        ReferenceTopIdLogProbabilityAbsError = [Math]::Round([Math]::Abs(($ynixLogits[$referenceTop] - $ynixLogNormalizer) - $referenceMaximum), 7)
         MaxAbsTop100LogProbabilityError = [Math]::Round($maxTopError, 7)
         RmseTop100LogProbability = [Math]::Round([Math]::Sqrt($sumTopSquaredError / [Math]::Max(1, $topEntries)), 7)
         MaxAbsLogProbabilityError = [Math]::Round($maxError, 7)
