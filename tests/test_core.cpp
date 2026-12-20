@@ -659,11 +659,11 @@ void test_vulkan_fused_qkv_attention() {
             "Vulkan full attention+MLP layer must use one queue submission and fence");
 }
 
-void test_vulkan_qwen_decode_pair() {
+void test_vulkan_qwen_decode_chain() {
     std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
     try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
     catch (const std::exception& error) {
-        std::cout << "Vulkan Qwen decode-pair test skipped: " << error.what() << '\n';
+        std::cout << "Vulkan Qwen decode-chain test skipped: " << error.what() << '\n';
         return;
     }
 
@@ -682,8 +682,8 @@ void test_vulkan_qwen_decode_pair() {
         std::memcpy(bytes.data(), values.data(), bytes.size());
         return bytes;
     };
-    std::array<Layer, 2> layers;
-    std::array<ynix_ai_engine::VulkanDecodeLayerRequest, 2> requests{};
+    std::array<Layer, 4> layers;
+    std::array<ynix_ai_engine::VulkanDecodeLayerRequest, 4> requests{};
     for (std::size_t index = 0; index < layers.size(); ++index) {
         auto& layer = layers[index];
         const auto prefix = "pair" + std::to_string(index) + ".";
@@ -718,11 +718,13 @@ void test_vulkan_qwen_decode_pair() {
     const auto first_residual = expected_hidden;
     auto first_normalized = expected_hidden;
     ynix_ai_engine::cpu_rms_norm(first_normalized, layers[0].attention_norm, 1e-6f);
-    std::array<ynix_ai_engine::CpuKvCache, 2> references{
+    std::array<ynix_ai_engine::CpuKvCache, 4> references{
+        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
+        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
         ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
         ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim)};
-    std::array<std::vector<float>, 2> expected_keys;
-    std::array<std::vector<float>, 2> expected_values;
+    std::array<std::vector<float>, 4> expected_keys;
+    std::array<std::vector<float>, 4> expected_values;
     for (std::size_t index = 0; index < layers.size(); ++index) {
         const auto& layer = layers[index];
         auto normalized = index == 0 ? first_normalized : expected_hidden;
@@ -751,23 +753,23 @@ void test_vulkan_qwen_decode_pair() {
     }
 
     backend->reset_submission_counters();
-    const auto actual = backend->try_qwen_decode_pair(0, 8, query_heads, kv_heads, head_dim,
+    const auto actual = backend->try_qwen_decode_chain(0, 8, query_heads, kv_heads, head_dim,
         1e-6f, 10000.0f, first_residual, requests);
-    require(actual.has_value(), "Vulkan Qwen decode pair did not execute");
-    require(actual->output.size() == hidden, "Vulkan Qwen decode pair returned the wrong hidden width");
+    require(actual.has_value(), "Vulkan Qwen decode chain did not execute");
+    require(actual->output.size() == hidden, "Vulkan Qwen decode chain returned the wrong hidden width");
     for (std::size_t i = 0; i < hidden; ++i)
         near(actual->output[i], expected_hidden[i], 6e-4f,
-             "Vulkan Qwen decode pair differs from sequential CPU reference");
+             "Vulkan Qwen decode chain differs from sequential CPU reference");
     for (std::size_t i = 0; i < kv_heads * head_dim; ++i) {
-        for (std::size_t layer = 0; layer < 2; ++layer) {
+        for (std::size_t layer = 0; layer < layers.size(); ++layer) {
             near(actual->keys[layer][i], expected_keys[layer][i], 3e-5f,
-                 "Vulkan pair key differs from CPU reference");
+                 "Vulkan chain key differs from CPU reference");
             near(actual->values[layer][i], expected_values[layer][i], 3e-5f,
-                 "Vulkan pair value differs from CPU reference");
+                 "Vulkan chain value differs from CPU reference");
         }
     }
     require(backend->queue_submission_count() == 1 && backend->fence_wait_count() == 1,
-            "Vulkan Qwen decode pair must use one queue submission and fence");
+            "Vulkan Qwen decode chain must use one queue submission and fence");
 }
 
 void test_vulkan_scalar_weight_types() {
@@ -1481,7 +1483,7 @@ int main() {
         test_vulkan_batched_weight_uploads();
         test_vulkan_causal_attention_and_output_projection();
         test_vulkan_fused_qkv_attention();
-        test_vulkan_qwen_decode_pair();
+        test_vulkan_qwen_decode_chain();
         test_vulkan_scalar_weight_types();
         test_vulkan_fused_swiglu();
         test_cpu_load_fp16_subnormals();

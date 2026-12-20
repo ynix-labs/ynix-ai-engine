@@ -78,11 +78,11 @@ struct VulkanBackend::Impl {
     VkDescriptorSetLayout attention_descriptor_layout{VK_NULL_HANDLE};
     VkDescriptorPool descriptor_pool{VK_NULL_HANDLE};
     std::array<VkDescriptorSet, 11> descriptor_sets{};
-    std::array<VkDescriptorSet, 11> pair_descriptor_sets{};
-    VkDescriptorSet pair_input_norm_descriptor_set{VK_NULL_HANDLE};
+    std::array<VkDescriptorSet, 33> chain_descriptor_sets{};
+    std::array<VkDescriptorSet, 3> chain_input_norm_descriptor_sets{};
     VkDescriptorSet initial_norm_descriptor_set{VK_NULL_HANDLE};
     VkDescriptorSet attention_descriptor_set{VK_NULL_HANDLE};
-    VkDescriptorSet pair_attention_descriptor_set{VK_NULL_HANDLE};
+    std::array<VkDescriptorSet, 3> chain_attention_descriptor_sets{};
     VkPipelineLayout pipeline_layout{VK_NULL_HANDLE};
     VkPipelineLayout attention_pipeline_layout{VK_NULL_HANDLE};
     VkPipeline pipeline{VK_NULL_HANDLE};
@@ -111,7 +111,7 @@ struct VulkanBackend::Impl {
     bool pending_weight_copies{};
     Buffer staging;
     Buffer input;
-    Buffer pair_input;
+    std::array<Buffer, 3> chain_inputs;
     Buffer output;
     Buffer pair_output;
     Buffer temporary;
@@ -401,28 +401,33 @@ struct VulkanBackend::Impl {
         vkDestroyShaderModule(device, attention_shader, nullptr);
         check_vk(attention_pipeline_result, "vkCreateComputePipelines(attention)");
 
-        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 104};
+        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 208};
         VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pool_info.maxSets = 26;
+        pool_info.maxSets = 52;
         pool_info.poolSizeCount = 1;
         pool_info.pPoolSizes = &pool_size;
         check_vk(vkCreateDescriptorPool(device, &pool_info, nullptr, &descriptor_pool), "vkCreateDescriptorPool");
-        std::array<VkDescriptorSetLayout, 23> set_layouts{};
+        std::array<VkDescriptorSetLayout, 44> set_layouts{};
         set_layouts.fill(descriptor_layout);
         VkDescriptorSetAllocateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         set_info.descriptorPool = descriptor_pool;
         set_info.descriptorSetCount = static_cast<std::uint32_t>(descriptor_sets.size());
         set_info.pSetLayouts = set_layouts.data();
         check_vk(vkAllocateDescriptorSets(device, &set_info, descriptor_sets.data()), "vkAllocateDescriptorSets");
-        auto pair_set_layouts = std::span<const VkDescriptorSetLayout>(set_layouts).subspan(11, 12);
-        std::array<VkDescriptorSet, 12> pair_sets{};
-        VkDescriptorSetAllocateInfo pair_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        pair_set_info.descriptorPool = descriptor_pool;
-        pair_set_info.descriptorSetCount = static_cast<std::uint32_t>(pair_sets.size());
-        pair_set_info.pSetLayouts = pair_set_layouts.data();
-        check_vk(vkAllocateDescriptorSets(device, &pair_set_info, pair_sets.data()), "vkAllocateDescriptorSets(pair)");
-        std::copy_n(pair_sets.begin(), pair_descriptor_sets.size(), pair_descriptor_sets.begin());
-        pair_input_norm_descriptor_set = pair_sets.back();
+        auto chain_set_layouts = std::span<const VkDescriptorSetLayout>(set_layouts).subspan(11);
+        VkDescriptorSetAllocateInfo chain_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        chain_set_info.descriptorPool = descriptor_pool;
+        chain_set_info.descriptorSetCount = static_cast<std::uint32_t>(chain_descriptor_sets.size());
+        chain_set_info.pSetLayouts = chain_set_layouts.data();
+        check_vk(vkAllocateDescriptorSets(device, &chain_set_info, chain_descriptor_sets.data()),
+                 "vkAllocateDescriptorSets(chain)");
+        std::array<VkDescriptorSetLayout, 3> input_norm_layouts{descriptor_layout, descriptor_layout, descriptor_layout};
+        VkDescriptorSetAllocateInfo input_norm_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        input_norm_set_info.descriptorPool = descriptor_pool;
+        input_norm_set_info.descriptorSetCount = static_cast<std::uint32_t>(chain_input_norm_descriptor_sets.size());
+        input_norm_set_info.pSetLayouts = input_norm_layouts.data();
+        check_vk(vkAllocateDescriptorSets(device, &input_norm_set_info, chain_input_norm_descriptor_sets.data()),
+                 "vkAllocateDescriptorSets(chain input norm)");
         VkDescriptorSetAllocateInfo initial_norm_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         initial_norm_set_info.descriptorPool = descriptor_pool;
         initial_norm_set_info.descriptorSetCount = 1;
@@ -431,14 +436,17 @@ struct VulkanBackend::Impl {
                  "vkAllocateDescriptorSets(initial norm)");
         VkDescriptorSetAllocateInfo attention_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         attention_set_info.descriptorPool = descriptor_pool;
-        std::array<VkDescriptorSetLayout, 2> attention_layouts{attention_descriptor_layout, attention_descriptor_layout};
-        std::array<VkDescriptorSet, 2> attention_sets{};
+        std::array<VkDescriptorSetLayout, 4> attention_layouts{
+            attention_descriptor_layout, attention_descriptor_layout,
+            attention_descriptor_layout, attention_descriptor_layout};
+        std::array<VkDescriptorSet, 4> attention_sets{};
         attention_set_info.descriptorSetCount = static_cast<std::uint32_t>(attention_sets.size());
         attention_set_info.pSetLayouts = attention_layouts.data();
         check_vk(vkAllocateDescriptorSets(device, &attention_set_info, attention_sets.data()),
                  "vkAllocateDescriptorSets(attention)");
         attention_descriptor_set = attention_sets[0];
-        pair_attention_descriptor_set = attention_sets[1];
+        std::copy_n(attention_sets.begin() + 1, chain_attention_descriptor_sets.size(),
+                    chain_attention_descriptor_sets.begin());
         staging = create_buffer(staging_capacity,
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
@@ -455,7 +463,7 @@ struct VulkanBackend::Impl {
         }
         destroy_buffer(staging);
         destroy_buffer(input);
-        destroy_buffer(pair_input);
+        for (auto& buffer : chain_inputs) destroy_buffer(buffer);
         destroy_buffer(output);
         destroy_buffer(pair_output);
         destroy_buffer(temporary);
@@ -2128,13 +2136,13 @@ struct VulkanBackend::Impl {
         }
     }
 
-    std::optional<VulkanDecodePairResult> qwen_decode_pair(
+    std::optional<VulkanDecodeChainResult> qwen_decode_chain(
         std::size_t position, std::size_t max_context,
         std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
         float rms_norm_epsilon, float rope_frequency_base,
         std::span<const float> first_residual,
-        const std::array<VulkanDecodeLayerRequest, 2>& layers) {
-        if (layers[1].layer != layers[0].layer + 1 || query_heads == 0 || kv_heads == 0 ||
+        std::span<const VulkanDecodeLayerRequest> layers) {
+        if (layers.size() < 2 || layers.size() > 4 || query_heads == 0 || kv_heads == 0 ||
             query_heads % kv_heads != 0 || head_dimension == 0 || head_dimension > 128 ||
             head_dimension % 2 != 0 || max_context == 0 || max_context > 4096 ||
             position >= max_context || query_heads > UINT32_MAX || kv_heads > UINT32_MAX ||
@@ -2142,7 +2150,9 @@ struct VulkanBackend::Impl {
             !(rms_norm_epsilon > 0.0f) || !(rope_frequency_base > 0.0f)) return std::nullopt;
 
         constexpr std::size_t projection_count = 7;
-        constexpr std::size_t hidden_layer_count = 2;
+        const auto hidden_layer_count = layers.size();
+        for (std::size_t i = 1; i < layers.size(); ++i)
+            if (layers[i].layer != layers[i - 1].layer + 1) return std::nullopt;
         const auto supported_type = [](std::uint32_t type) {
             return type == 0 || type == 1 || type == 8 || type == 12 || type == 13 || type == 14 || type == 30;
         };
@@ -2173,8 +2183,8 @@ struct VulkanBackend::Impl {
             std::size_t attention_norm_offset{};
             std::size_t host_bytes{};
         };
-        std::array<PreparedLayer, hidden_layer_count> prepared{};
-        std::array<WeightUploadRequest, projection_count * hidden_layer_count> all_uploads{};
+        std::vector<PreparedLayer> prepared(hidden_layer_count);
+        std::vector<WeightUploadRequest> all_uploads(projection_count * hidden_layer_count);
         const auto max_range = static_cast<std::size_t>(properties.limits.maxStorageBufferRange);
         const auto row_bytes_for = [](std::uint32_t type, std::size_t width) -> std::size_t {
             const auto block_width = type == 8 ? std::size_t{32} :
@@ -2340,9 +2350,12 @@ struct VulkanBackend::Impl {
             const auto hidden_bytes = hidden_width * sizeof(float);
             const auto cache_bytes = max_context * prepared[0].kv_bytes;
             const auto final_bytes = hidden_bytes + 2 * prepared[0].kv_bytes;
-            if (final_bytes > max_range || prepared[0].kv_bytes != prepared[1].kv_bytes ||
-                prepared[0].auxiliary_size != prepared[1].auxiliary_size) return std::nullopt;
-            const auto pair_result_bytes = 2 * prepared[0].kv_bytes;
+            if (final_bytes > max_range) return std::nullopt;
+            for (const auto& item : prepared)
+                if (item.kv_bytes != prepared[0].kv_bytes ||
+                    item.auxiliary_size != prepared[0].auxiliary_size) return std::nullopt;
+            if (prepared[0].kv_bytes > max_range / (2 * (hidden_layer_count - 1))) return std::nullopt;
+            const auto chain_result_bytes = 2 * prepared[0].kv_bytes * (hidden_layer_count - 1);
 
             std::size_t required_weight_bytes = 0;
             for (const auto& upload : all_uploads) {
@@ -2355,7 +2368,7 @@ struct VulkanBackend::Impl {
                 required_weight_bytes += upload.bytes.size();
             }
 
-            const auto last_layer = layers[1].layer;
+            const auto last_layer = layers.back().layer;
             if (device_kv_caches.size() <= last_layer) device_kv_caches.resize(last_layer + 1);
             for (const auto& layer : layers) {
                 auto& cache = device_kv_caches[layer.layer];
@@ -2380,9 +2393,10 @@ struct VulkanBackend::Impl {
             }
 
             ensure_host_buffer(input, prepared[0].host_bytes);
-            ensure_host_buffer(pair_input, prepared[1].host_bytes);
+            for (std::size_t slot = 1; slot < hidden_layer_count; ++slot)
+                ensure_host_buffer(chain_inputs[slot - 1], prepared[slot].host_bytes);
             ensure_host_buffer(output, final_bytes);
-            ensure_host_buffer(pair_output, pair_result_bytes);
+            ensure_host_buffer(pair_output, chain_result_bytes);
             ensure_device_buffer(qkv_workspace,
                 std::max(prepared[0].qkv_bytes, 2 * hidden_bytes));
             ensure_device_buffer(temporary,
@@ -2390,7 +2404,9 @@ struct VulkanBackend::Impl {
             ensure_device_buffer(hidden_pair, hidden_bytes);
             ensure_device_buffer(norm_pair, 2 * hidden_bytes);
             std::memcpy(input.mapped, prepared[0].host_values.data(), prepared[0].host_bytes);
-            std::memcpy(pair_input.mapped, prepared[1].host_values.data(), prepared[1].host_bytes);
+            for (std::size_t slot = 1; slot < hidden_layer_count; ++slot)
+                std::memcpy(chain_inputs[slot - 1].mapped, prepared[slot].host_values.data(),
+                            prepared[slot].host_bytes);
 
             auto uploaded = ensure_weights_batch(all_uploads);
             auto write_set = [&](VkDescriptorSet set, const VkDescriptorBufferInfo (&infos)[4]) {
@@ -2420,10 +2436,12 @@ struct VulkanBackend::Impl {
             for (std::size_t slot = 0; slot < hidden_layer_count; ++slot) {
                 const auto& layer = layers[slot];
                 const auto& item = prepared[slot];
-                const auto& sets = slot == 0 ? descriptor_sets : pair_descriptor_sets;
+                const auto sets = slot == 0
+                    ? std::span<const VkDescriptorSet>(descriptor_sets)
+                    : std::span<const VkDescriptorSet>(chain_descriptor_sets).subspan((slot - 1) * 11, 11);
                 auto& request_activation = norm_pair;
                 const VkDeviceSize activation_offset = hidden_bytes;
-                auto& host_buffer = slot == 0 ? input : pair_input;
+                auto& host_buffer = slot == 0 ? input : chain_inputs[slot - 1];
                 for (std::size_t index = 0; index < 3; ++index) {
                     auto& weights = *uploaded[slot * projection_count + index];
                     const auto& work = item.qkv_work[index];
@@ -2444,7 +2462,8 @@ struct VulkanBackend::Impl {
                     {cache.keys.handle, 0, (position + 1) * item.kv_bytes},
                     {cache.values.handle, 0, (position + 1) * item.kv_bytes},
                     {qkv_workspace.handle, 0, item.q_bytes}};
-                const auto attention_set = slot == 0 ? attention_descriptor_set : pair_attention_descriptor_set;
+                const auto attention_set = slot == 0 ? attention_descriptor_set :
+                    chain_attention_descriptor_sets[slot - 1];
                 write_set(attention_set, attention_infos);
                 auto& output_weights = *uploaded[slot * projection_count + 3];
                 const auto& output_tensor = *layer.output_projection;
@@ -2474,22 +2493,26 @@ struct VulkanBackend::Impl {
                     {temporary.handle, 0, 2 * max_intermediate_width * sizeof(float)},
                     {host_buffer.handle, 0, item.host_bytes}};
                 write_set(sets[8], silu_infos);
+                const bool is_last_layer = slot + 1 == hidden_layer_count;
+                auto& hidden_output = is_last_layer ? output : hidden_pair;
                 set_projection(sets[9], down_weights, hidden_width, item.ffn_row_bytes[2],
                                temporary, 0, 2 * max_intermediate_width * sizeof(float), output, 0,
                                hidden_bytes, host_buffer);
                 const VkDescriptorBufferInfo add_infos[4]{
                     {output.handle, 0, hidden_bytes},
                     {qkv_workspace.handle, 0, hidden_bytes},
-                    {slot == 0 ? hidden_pair.handle : output.handle, 0, hidden_bytes},
+                    {hidden_output.handle, 0, hidden_bytes},
                     {host_buffer.handle, 0, item.host_bytes}};
                 write_set(sets[10], add_infos);
             }
-            const VkDescriptorBufferInfo input_norm_infos[4]{
-                {hidden_pair.handle, 0, hidden_bytes},
-                {pair_input.handle, 0, prepared[1].host_bytes},
-                {norm_pair.handle, 0, 2 * hidden_bytes},
-                {hidden_pair.handle, 0, hidden_bytes}};
-            write_set(pair_input_norm_descriptor_set, input_norm_infos);
+            for (std::size_t slot = 1; slot < hidden_layer_count; ++slot) {
+                const VkDescriptorBufferInfo input_norm_infos[4]{
+                    {hidden_pair.handle, 0, hidden_bytes},
+                    {chain_inputs[slot - 1].handle, 0, prepared[slot].host_bytes},
+                    {norm_pair.handle, 0, 2 * hidden_bytes},
+                    {hidden_pair.handle, 0, hidden_bytes}};
+                write_set(chain_input_norm_descriptor_sets[slot - 1], input_norm_infos);
+            }
             const VkDescriptorBufferInfo initial_norm_infos[4]{
                 {input.handle, 0, prepared[0].host_bytes},
                 {input.handle, 0, prepared[0].host_bytes},
@@ -2499,9 +2522,15 @@ struct VulkanBackend::Impl {
 
             begin_commands();
             record_weight_upload_barrier();
-            std::array<VkBufferMemoryBarrier, 2> host_barriers{};
-            const std::array<VkBuffer, 2> host_buffers{input.handle, pair_input.handle};
-            const std::array<VkDeviceSize, 2> host_sizes{prepared[0].host_bytes, prepared[1].host_bytes};
+            std::vector<VkBufferMemoryBarrier> host_barriers(hidden_layer_count);
+            std::vector<VkBuffer> host_buffers(hidden_layer_count);
+            std::vector<VkDeviceSize> host_sizes(hidden_layer_count);
+            host_buffers[0] = input.handle;
+            host_sizes[0] = prepared[0].host_bytes;
+            for (std::size_t slot = 1; slot < hidden_layer_count; ++slot) {
+                host_buffers[slot] = chain_inputs[slot - 1].handle;
+                host_sizes[slot] = prepared[slot].host_bytes;
+            }
             for (std::uint32_t index = 0; index < host_barriers.size(); ++index) {
                 host_barriers[index].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
                 host_barriers[index].srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
@@ -2519,11 +2548,13 @@ struct VulkanBackend::Impl {
             auto record_layer = [&](std::size_t slot) {
                 const auto& layer = layers[slot];
                 const auto& item = prepared[slot];
-                const auto& sets = slot == 0 ? descriptor_sets : pair_descriptor_sets;
-                if (slot == 1) {
+                const auto sets = slot == 0
+                    ? std::span<const VkDescriptorSet>(descriptor_sets)
+                    : std::span<const VkDescriptorSet>(chain_descriptor_sets).subspan((slot - 1) * 11, 11);
+                if (slot > 0) {
                     vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, residual_rms_pipeline);
                     vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
-                                            0, 1, &pair_input_norm_descriptor_set, 0, nullptr);
+                                            0, 1, &chain_input_norm_descriptor_sets[slot - 1], 0, nullptr);
                     const std::array<std::uint32_t, 8> parameters{
                         static_cast<std::uint32_t>(item.hidden_width), 0,
                         static_cast<std::uint32_t>(item.attention_norm_offset),
@@ -2582,9 +2613,11 @@ struct VulkanBackend::Impl {
                 const VkBufferCopy save_value{item.q_bytes + item.kv_bytes, position * item.kv_bytes, item.kv_bytes};
                 vkCmdCopyBuffer(command_buffer, temporary.handle, cache.keys.handle, 1, &save_key);
                 vkCmdCopyBuffer(command_buffer, temporary.handle, cache.values.handle, 1, &save_value);
-                if (slot == 0) {
-                    const VkBufferCopy read_key{item.q_bytes, 0, item.kv_bytes};
-                    const VkBufferCopy read_value{item.q_bytes + item.kv_bytes, item.kv_bytes, item.kv_bytes};
+                if (slot + 1 < hidden_layer_count) {
+                    const auto host_offset = static_cast<VkDeviceSize>(slot * 2 * item.kv_bytes);
+                    const VkBufferCopy read_key{item.q_bytes, host_offset, item.kv_bytes};
+                    const VkBufferCopy read_value{item.q_bytes + item.kv_bytes,
+                                                  host_offset + item.kv_bytes, item.kv_bytes};
                     vkCmdCopyBuffer(command_buffer, temporary.handle, pair_output.handle, 1, &read_key);
                     vkCmdCopyBuffer(command_buffer, temporary.handle, pair_output.handle, 1, &read_value);
                 } else {
@@ -2600,7 +2633,8 @@ struct VulkanBackend::Impl {
                                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &cache_barrier, 0, nullptr, 0, nullptr);
 
                 vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, attention_pipeline);
-                const auto attention_set = slot == 0 ? attention_descriptor_set : pair_attention_descriptor_set;
+                const auto attention_set = slot == 0 ? attention_descriptor_set :
+                    chain_attention_descriptor_sets[slot - 1];
                 vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, attention_pipeline_layout,
                                         0, 1, &attention_set, 0, nullptr);
                 const std::array<std::uint32_t, 5> attention_parameters{
@@ -2726,16 +2760,19 @@ struct VulkanBackend::Impl {
                                  0, nullptr, 0, nullptr);
 
             record_layer(0);
-            VkMemoryBarrier hidden_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            hidden_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            hidden_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &hidden_barrier, 0, nullptr, 0, nullptr);
-            record_layer(1);
+            for (std::size_t slot = 1; slot < hidden_layer_count; ++slot) {
+                VkMemoryBarrier hidden_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                hidden_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                hidden_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &hidden_barrier,
+                                     0, nullptr, 0, nullptr);
+                record_layer(slot);
+            }
 
             std::array<VkBufferMemoryBarrier, 2> result_barriers{};
             const std::array<VkBuffer, 2> result_buffers{output.handle, pair_output.handle};
-            const std::array<VkDeviceSize, 2> result_sizes{final_bytes, pair_result_bytes};
+            const std::array<VkDeviceSize, 2> result_sizes{final_bytes, chain_result_bytes};
             for (std::uint32_t index = 0; index < result_barriers.size(); ++index) {
                 result_barriers[index].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
                 result_barriers[index].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -2755,13 +2792,18 @@ struct VulkanBackend::Impl {
 
             const auto* final_values = static_cast<const float*>(output.mapped);
             const auto* first_values = static_cast<const float*>(pair_output.mapped);
-            VulkanDecodePairResult result;
+            VulkanDecodeChainResult result;
             result.output.assign(final_values, final_values + hidden_width);
-            result.keys[0].assign(first_values, first_values + prepared[0].kv_width);
-            result.values[0].assign(first_values + prepared[0].kv_width, first_values + 2 * prepared[0].kv_width);
-            result.keys[1].assign(final_values + hidden_width, final_values + hidden_width + prepared[1].kv_width);
-            result.values[1].assign(final_values + hidden_width + prepared[1].kv_width,
-                                    final_values + hidden_width + 2 * prepared[1].kv_width);
+            result.keys.resize(hidden_layer_count);
+            result.values.resize(hidden_layer_count);
+            for (std::size_t slot = 0; slot < hidden_layer_count; ++slot) {
+                const auto* layer_values = slot + 1 < hidden_layer_count
+                    ? first_values + slot * 2 * prepared[slot].kv_width
+                    : final_values + hidden_width;
+                result.keys[slot].assign(layer_values, layer_values + prepared[slot].kv_width);
+                result.values[slot].assign(layer_values + prepared[slot].kv_width,
+                                           layer_values + 2 * prepared[slot].kv_width);
+            }
             return result;
         } catch (...) {
             flush_pending_uploads_noexcept();
@@ -2854,13 +2896,13 @@ std::optional<VulkanQkvAttentionResult> VulkanBackend::try_qkv_attention_output(
         output_projection, output_weights, ffn);
 }
 
-std::optional<VulkanDecodePairResult> VulkanBackend::try_qwen_decode_pair(
+std::optional<VulkanDecodeChainResult> VulkanBackend::try_qwen_decode_chain(
     std::size_t position, std::size_t max_context,
     std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
     float rms_norm_epsilon, float rope_frequency_base,
     std::span<const float> first_residual,
-    const std::array<VulkanDecodeLayerRequest, 2>& layers) {
-    return impl_->qwen_decode_pair(position, max_context, query_heads, kv_heads, head_dimension,
+    std::span<const VulkanDecodeLayerRequest> layers) {
+    return impl_->qwen_decode_chain(position, max_context, query_heads, kv_heads, head_dimension,
         rms_norm_epsilon, rope_frequency_base, first_residual, layers);
 }
 

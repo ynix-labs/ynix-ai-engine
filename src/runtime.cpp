@@ -539,16 +539,18 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
     for (std::size_t layer = 0; layer < config_.layer_count;) {
         if (config_.architecture != "qwen35" && vulkan_ && gpu_attention_preferred_ &&
             layer + 1 < config_.layer_count) {
-            std::array<VulkanDecodeLayerRequest, 2> requests{};
-            std::array<std::vector<float>, 2> attention_norms;
-            std::array<std::vector<float>, 2> q_norms;
-            std::array<std::vector<float>, 2> k_norms;
-            std::array<std::vector<float>, 2> q_biases;
-            std::array<std::vector<float>, 2> k_biases;
-            std::array<std::vector<float>, 2> v_biases;
-            std::array<std::vector<float>, 2> ffn_norms;
+            constexpr std::size_t max_decode_chain = 4;
+            const auto chain_size = std::min(max_decode_chain, config_.layer_count - layer);
+            std::array<VulkanDecodeLayerRequest, max_decode_chain> requests{};
+            std::array<std::vector<float>, max_decode_chain> attention_norms;
+            std::array<std::vector<float>, max_decode_chain> q_norms;
+            std::array<std::vector<float>, max_decode_chain> k_norms;
+            std::array<std::vector<float>, max_decode_chain> q_biases;
+            std::array<std::vector<float>, max_decode_chain> k_biases;
+            std::array<std::vector<float>, max_decode_chain> v_biases;
+            std::array<std::vector<float>, max_decode_chain> ffn_norms;
             const auto first_residual = hidden;
-            for (std::size_t slot = 0; slot < requests.size(); ++slot) {
+            for (std::size_t slot = 0; slot < chain_size; ++slot) {
                 const auto current_layer = layer + slot;
                 const auto prefix = "blk." + std::to_string(current_layer) + ".";
                 attention_norms[slot] = vector(prefix + "attn_norm.weight");
@@ -585,18 +587,18 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
                     request.ffn_projections[projection] = {&item, model_.tensor_data(item)};
                 }
             }
-            if (auto result = vulkan_->try_qwen_decode_pair(
+            if (auto result = vulkan_->try_qwen_decode_chain(
                     position, gpu_attention_context_capacity_, config_.query_heads, config_.kv_heads,
                     config_.head_dimension, config_.rms_norm_epsilon, config_.rope_frequency_base,
-                    first_residual, requests)) {
-                kv_cache_.append(layer, position, result->keys[0], result->values[0]);
-                kv_cache_.append(layer + 1, position, result->keys[1], result->values[1]);
+                    first_residual, std::span<const VulkanDecodeLayerRequest>(requests).first(chain_size))) {
+                for (std::size_t slot = 0; slot < chain_size; ++slot)
+                    kv_cache_.append(layer + slot, position, result->keys[slot], result->values[slot]);
                 hidden = std::move(result->output);
                 ++gpu_batch_submissions_;
-                gpu_fused_mlp_submissions_ += 2;
-                gpu_attention_batches_ += 2;
-                gpu_attention_tokens_ += 2;
-                layer += 2;
+                gpu_fused_mlp_submissions_ += chain_size;
+                gpu_attention_batches_ += chain_size;
+                gpu_attention_tokens_ += chain_size;
+                layer += chain_size;
                 continue;
             }
         }

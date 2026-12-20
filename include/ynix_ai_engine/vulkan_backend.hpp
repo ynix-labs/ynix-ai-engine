@@ -44,10 +44,10 @@ struct VulkanDecodeLayerRequest {
     std::array<VulkanMatVecRequest, 3> ffn_projections{};
 };
 
-struct VulkanDecodePairResult {
+struct VulkanDecodeChainResult {
     std::vector<float> output;
-    std::array<std::vector<float>, 2> keys;
-    std::array<std::vector<float>, 2> values;
+    std::vector<std::vector<float>> keys;
+    std::vector<std::vector<float>> values;
 };
 
 class VulkanBackend {
@@ -112,14 +112,14 @@ public:
         const TensorInfo& output_projection, std::span<const std::byte> output_weights,
         const VulkanFfnRequest* ffn = nullptr);
 
-    // Keeps the hidden state device-local between two consecutive Qwen2/Qwen3
-    // decode layers, then reads back the final state and both KV shadow entries.
-    std::optional<VulkanDecodePairResult> try_qwen_decode_pair(
+    // Keeps the hidden state device-local across consecutive Qwen2/Qwen3 layers,
+    // then reads back the final state and KV shadow entries for the chain.
+    std::optional<VulkanDecodeChainResult> try_qwen_decode_chain(
         std::size_t position, std::size_t max_context,
         std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
         float rms_norm_epsilon, float rope_frequency_base,
         std::span<const float> first_residual,
-        const std::array<VulkanDecodeLayerRequest, 2>& layers);
+        std::span<const VulkanDecodeLayerRequest> layers);
 
     // Runs gate/up projections, SwiGLU activation, and down for one or more token rows
     // in a single queue submission.
