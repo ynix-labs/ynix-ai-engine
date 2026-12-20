@@ -793,6 +793,8 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
             cpu_rms_norm(std::span<float>(normalized).subspan(token * hidden_width, hidden_width),
                          attention_norm, config_.rms_norm_epsilon);
 
+        std::vector<float> fused_prefix_output;
+        std::size_t fused_prefix_tokens = 0;
         if (vulkan_ && gpu_attention_preferred_) {
             const std::array<std::string, 3> qkv_names{
                 prefix + "attn_q.weight", prefix + "attn_k.weight", prefix + "attn_v.weight"};
@@ -819,39 +821,59 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
                 const auto& item = tensor(ffn_names[index]);
                 ffn_projections[index] = {&item, model_.tensor_data(item)};
             }
-            const VulkanFfnRequest ffn_request{residual, ffn_norm, ffn_projections,
-                                               config_.rms_norm_epsilon};
             const auto& output_projection = tensor(prefix + "attn_output.weight");
-            auto fused = vulkan_->try_qkv_attention_output(
-                layer, 0, gpu_attention_context_capacity_, token_count,
-                config_.query_heads, config_.kv_heads, config_.head_dimension,
-                config_.rms_norm_epsilon, config_.rope_frequency_base, qkv_requests, normalized,
-                q_norm, k_norm, q_bias, k_bias, v_bias, output_projection,
-                model_.tensor_data(output_projection), &ffn_request);
-            if (fused) {
-                const auto expected_hidden = token_count * hidden_width;
-                const auto expected_kv = token_count * kv_width;
+            constexpr std::size_t fused_prefill_chunk = 128;
+            for (std::size_t first = 0; first < token_count; first += fused_prefill_chunk) {
+                const auto count = std::min(fused_prefill_chunk, token_count - first);
+                const auto residual_chunk = std::span<const float>(residual).subspan(
+                    first * hidden_width, count * hidden_width);
+                const VulkanFfnRequest ffn_request{
+                    residual_chunk, ffn_norm, ffn_projections, config_.rms_norm_epsilon};
+                auto fused = vulkan_->try_qkv_attention_output(
+                    layer, first, gpu_attention_context_capacity_, count,
+                    config_.query_heads, config_.kv_heads, config_.head_dimension,
+                    config_.rms_norm_epsilon, config_.rope_frequency_base, qkv_requests,
+                    std::span<const float>(normalized).subspan(first * hidden_width, count * hidden_width),
+                    q_norm, k_norm, q_bias, k_bias, v_bias, output_projection,
+                    model_.tensor_data(output_projection), &ffn_request);
+                if (!fused) break;
+                if (fused_prefix_tokens == 0) fused_prefix_output.resize(token_count * hidden_width);
+                const auto expected_hidden = count * hidden_width;
+                const auto expected_kv = count * kv_width;
                 if (fused->output.size() != expected_hidden || fused->key.size() != expected_kv ||
                     fused->value.size() != expected_kv)
                     throw std::runtime_error("saida QKV/MLP fundida com largura inesperada no prefill");
-                for (std::size_t token = 0; token < token_count; ++token) {
-                    kv_cache_.append(layer, token,
+                std::copy(fused->output.begin(), fused->output.end(),
+                          fused_prefix_output.begin() + static_cast<std::ptrdiff_t>(first * hidden_width));
+                for (std::size_t token = 0; token < count; ++token) {
+                    kv_cache_.append(layer, first + token,
                         std::span<const float>(fused->key).subspan(token * kv_width, kv_width),
                         std::span<const float>(fused->value).subspan(token * kv_width, kv_width));
                 }
-                hidden = std::move(fused->output);
+                fused_prefix_tokens += count;
                 ++gpu_batch_submissions_;
                 ++gpu_fused_mlp_submissions_;
                 ++gpu_attention_batches_;
-                gpu_attention_tokens_ += token_count;
+                gpu_attention_tokens_ += count;
+            }
+            if (fused_prefix_tokens == token_count) {
+                hidden = std::move(fused_prefix_output);
                 continue;
             }
         }
 
+        const auto tail_offset = fused_prefix_tokens * hidden_width;
+        const auto tail_token_count = token_count - fused_prefix_tokens;
+        const auto tail_hidden_count = tail_token_count * hidden_width;
+        const auto tail_residual = std::span<const float>(residual).subspan(tail_offset, tail_hidden_count);
+        const auto tail_normalized = std::span<const float>(normalized).subspan(tail_offset, tail_hidden_count);
+        if (fused_prefix_tokens != 0)
+            std::copy_n(fused_prefix_output.begin(), tail_offset, hidden.begin());
+
         auto qkv = matvec_token_batch({prefix + "attn_q.weight", prefix + "attn_k.weight",
-                                       prefix + "attn_v.weight"}, normalized, token_count, hidden_width);
-        if (qkv[0].size() != token_count * query_width || qkv[1].size() != token_count * kv_width ||
-            qkv[2].size() != token_count * kv_width)
+                                       prefix + "attn_v.weight"}, tail_normalized, tail_token_count, hidden_width);
+        if (qkv[0].size() != tail_token_count * query_width || qkv[1].size() != tail_token_count * kv_width ||
+            qkv[2].size() != tail_token_count * kv_width)
             throw std::runtime_error("largura Q/K/V inesperada no prefill em lote");
         auto& query = qkv[0];
         auto& key = qkv[1];
@@ -861,9 +883,9 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
             const auto bias_name = prefix + suffix;
             if (!has_tensor(bias_name)) continue;
             const auto bias = vector(bias_name);
-            const auto width = projection->size() / token_count;
+            const auto width = projection->size() / tail_token_count;
             if (bias.size() != width) throw std::runtime_error("bias/projecao com tamanhos diferentes: " + bias_name);
-            for (std::size_t token = 0; token < token_count; ++token)
+            for (std::size_t token = 0; token < tail_token_count; ++token)
                 for (std::size_t i = 0; i < width; ++i)
                     (*projection)[token * width + i] += bias[i];
         }
@@ -872,8 +894,8 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
                                                                : std::vector<float>{};
         const auto k_norm = config_.architecture == "qwen3" ? vector(prefix + "attn_k_norm.weight")
                                                                : std::vector<float>{};
-        for (std::size_t token = 0; token < token_count; ++token) {
-            const auto position = token;
+        for (std::size_t token = 0; token < tail_token_count; ++token) {
+            const auto position = fused_prefix_tokens + token;
             auto q = std::span<float>(query).subspan(token * query_width, query_width);
             auto k = std::span<float>(key).subspan(token * kv_width, kv_width);
             const auto v = std::span<const float>(value).subspan(token * kv_width, kv_width);
@@ -900,11 +922,11 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
                 {&tensor(prefix + "ffn_up.weight"), model_.tensor_data(tensor(prefix + "ffn_up.weight"))},
                 {&tensor(prefix + "ffn_down.weight"), model_.tensor_data(tensor(prefix + "ffn_down.weight"))}}};
             const auto& output_projection = tensor(prefix + "attn_output.weight");
-            attention_output_values.reserve(token_count * hidden_width);
+            attention_output_values.reserve(tail_hidden_count);
             constexpr std::size_t attention_chunk = 128;
-            for (std::size_t first = 0; first < token_count; first += attention_chunk) {
-                const auto count = std::min(attention_chunk, token_count - first);
-                const auto chunk_residual = std::span<const float>(residual).subspan(
+            for (std::size_t first = 0; first < tail_token_count; first += attention_chunk) {
+                const auto count = std::min(attention_chunk, tail_token_count - first);
+                const auto chunk_residual = tail_residual.subspan(
                     first * hidden_width, count * hidden_width);
                 const VulkanFfnRequest ffn_request{
                     chunk_residual, ffn_norm, ffn_projections, config_.rms_norm_epsilon};
@@ -912,7 +934,7 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
                 const auto k = std::span<const float>(key).subspan(first * kv_width, count * kv_width);
                 const auto v = std::span<const float>(value).subspan(first * kv_width, count * kv_width);
                 auto output = vulkan_->try_attention_output_batch(
-                    layer, first, gpu_attention_context_capacity_, count,
+                    layer, fused_prefix_tokens + first, gpu_attention_context_capacity_, count,
                     config_.query_heads, config_.kv_heads, config_.head_dimension,
                     q, k, v, output_projection, model_.tensor_data(output_projection), &ffn_request);
                 if (!output) {
@@ -930,15 +952,16 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
         }
         if (fused_attention && !fused_attention_mlp) {
             const auto& output_projection = tensor(prefix + "attn_output.weight");
-            attention_output_values.reserve(token_count * hidden_width);
+            attention_output_values.reserve(tail_hidden_count);
             constexpr std::size_t attention_chunk = 128;
-            for (std::size_t first = 0; first < token_count; first += attention_chunk) {
-                const auto count = std::min(attention_chunk, token_count - first);
+            for (std::size_t first = 0; first < tail_token_count; first += attention_chunk) {
+                const auto count = std::min(attention_chunk, tail_token_count - first);
                 const auto q = std::span<const float>(query).subspan(first * query_width, count * query_width);
                 const auto k = std::span<const float>(key).subspan(first * kv_width, count * kv_width);
                 const auto v = std::span<const float>(value).subspan(first * kv_width, count * kv_width);
                 auto output = vulkan_->try_attention_output_batch(
-                    layer, first, gpu_attention_context_capacity_, count, config_.query_heads, config_.kv_heads,
+                    layer, fused_prefix_tokens + first, gpu_attention_context_capacity_, count,
+                    config_.query_heads, config_.kv_heads,
                     config_.head_dimension, q, k, v, output_projection, model_.tensor_data(output_projection));
                 if (!output) { fused_attention = false; break; }
                 ++gpu_batch_submissions_;
@@ -948,31 +971,35 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
             }
         }
         if (!fused_attention) {
-            cpu_attention_tokens_ += token_count;
-            std::vector<float> attended(token_count * query_width);
-            for (std::size_t token = 0; token < token_count; ++token)
-                kv_cache_.attend(layer, token, std::span<const float>(query).subspan(token * query_width, query_width),
+            cpu_attention_tokens_ += tail_token_count;
+            std::vector<float> attended(tail_token_count * query_width);
+            for (std::size_t token = 0; token < tail_token_count; ++token)
+                kv_cache_.attend(layer, fused_prefix_tokens + token,
+                                 std::span<const float>(query).subspan(token * query_width, query_width),
                                  std::span<float>(attended).subspan(token * query_width, query_width));
             auto attention_outputs = matvec_token_batch({prefix + "attn_output.weight"}, attended,
-                                                         token_count, query_width);
+                                                         tail_token_count, query_width);
             attention_output_values = std::move(attention_outputs[0]);
         }
         if (fused_attention_mlp) {
-            if (attention_output_values.size() != hidden.size())
+            if (attention_output_values.size() != tail_hidden_count)
                 throw std::runtime_error("largura do bloco Vulkan atencao+MLP inesperada no prefill");
-            hidden = std::move(attention_output_values);
+            std::copy(attention_output_values.begin(), attention_output_values.end(),
+                      hidden.begin() + static_cast<std::ptrdiff_t>(tail_offset));
             continue;
         }
-        if (attention_output_values.size() != hidden.size())
+        if (attention_output_values.size() != tail_hidden_count)
             throw std::runtime_error("largura da projecao de atencao inesperada no prefill em lote");
-        hidden = std::move(attention_output_values);
-        for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] += residual[i];
+        std::copy(attention_output_values.begin(), attention_output_values.end(),
+                  hidden.begin() + static_cast<std::ptrdiff_t>(tail_offset));
+        for (std::size_t i = 0; i < tail_hidden_count; ++i) hidden[tail_offset + i] += tail_residual[i];
 
-        const auto ffn_residual = hidden;
-        normalized = hidden;
+        const std::vector<float> ffn_residual(
+            hidden.begin() + static_cast<std::ptrdiff_t>(tail_offset), hidden.end());
+        auto ffn_normalized = ffn_residual;
         const auto ffn_norm = vector(prefix + "ffn_norm.weight");
-        for (std::size_t token = 0; token < token_count; ++token)
-            cpu_rms_norm(std::span<float>(normalized).subspan(token * hidden_width, hidden_width),
+        for (std::size_t token = 0; token < tail_token_count; ++token)
+            cpu_rms_norm(std::span<float>(ffn_normalized).subspan(token * hidden_width, hidden_width),
                          ffn_norm, config_.rms_norm_epsilon);
         std::vector<float> down_values;
         if (vulkan_) {
@@ -981,7 +1008,7 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
             const auto& down = tensor(prefix + "ffn_down.weight");
             if (auto fused = vulkan_->try_swiglu_down(
                     gate, model_.tensor_data(gate), up, model_.tensor_data(up),
-                    down, model_.tensor_data(down), normalized, token_count)) {
+                    down, model_.tensor_data(down), ffn_normalized, tail_token_count)) {
                 ++gpu_batch_submissions_;
                 ++gpu_fused_mlp_submissions_;
                 down_values = std::move(*fused);
@@ -989,24 +1016,24 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
         }
         if (down_values.empty()) {
             auto gate_up = matvec_token_batch({prefix + "ffn_gate.weight", prefix + "ffn_up.weight"},
-                                              normalized, token_count, hidden_width);
+                                              ffn_normalized, tail_token_count, hidden_width);
             if (gate_up[0].size() != gate_up[1].size())
                 throw std::runtime_error("larguras gate/up diferentes no prefill em lote");
-            const auto intermediate_width = gate_up[0].size() / token_count;
-            for (std::size_t token = 0; token < token_count; ++token) {
+            const auto intermediate_width = gate_up[0].size() / tail_token_count;
+            for (std::size_t token = 0; token < tail_token_count; ++token) {
                 auto gate = std::span<float>(gate_up[0]).subspan(token * intermediate_width, intermediate_width);
                 const auto up = std::span<const float>(gate_up[1]).subspan(token * intermediate_width, intermediate_width);
                 cpu_silu(gate);
                 for (std::size_t i = 0; i < intermediate_width; ++i) gate[i] *= up[i];
             }
             auto down = matvec_token_batch({prefix + "ffn_down.weight"}, gate_up[0],
-                                           token_count, intermediate_width);
+                                           tail_token_count, intermediate_width);
             down_values = std::move(down[0]);
         }
-        if (down_values.size() != ffn_residual.size())
+        if (down_values.size() != tail_hidden_count)
             throw std::runtime_error("largura da projecao down inesperada no prefill em lote");
-        hidden = std::move(down_values);
-        for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] += ffn_residual[i];
+        for (std::size_t i = 0; i < tail_hidden_count; ++i)
+            hidden[tail_offset + i] = ffn_residual[i] + down_values[i];
     }
 
     auto final_hidden = std::span<float>(hidden).subspan((token_count - 1) * hidden_width, hidden_width);
