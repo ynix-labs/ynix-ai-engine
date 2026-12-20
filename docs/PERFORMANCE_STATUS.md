@@ -497,3 +497,9 @@ No prompt de 55 repetições de `teste` (63 tokens Qwen3; 84 Qwen2.5), seis exec
 | Qwen2.5 Coder 3B Q4_K_M | 37,97 (37,83–38,23) tok/s | 7,18 (7,08–7,21) tok/s | 37 | 0 / 0 |
 
 As medianas anteriores de prefill eram 21,70 e 29,00 tok/s, com 73 esperas; os ganhos observados foram 33% e 31%. O decode atual ficou abaixo das séries anteriores (5,80 e 7,41 tok/s), mas havia carga concorrente e o uso instantâneo de CPU/GPU não foi controlado, então não é possível atribuir a diferença ao código. O Qwen3 coincidiu com `llama.cpp` Vulkan por 128 IDs no prompt longo (sem chegar a EOS dentro do limite); o Qwen2.5 coincidiu por 11 IDs e encerrou em EOS `151645`. A validação de Qwen3 até EOS segue pendente.
+
+### Medição atual da `main` após a fusão do prefill — 20/12/2026
+
+Repeti o benchmark no mesmo executável Release `build-gcc`, com prompt de 55 repetições de `teste`, oito tokens de saída e seis rodadas por modelo (a primeira é aquecimento e fica separada). Nas cinco aquecidas, Qwen3 4B mediu prefill mediano de **28,77 (28,36–28,96) tok/s** e decode de **5,64 (5,51–5,67) tok/s**; Qwen2.5 Coder 3B mediu **37,97 (37,75–38,13)** e **7,28 (7,17–7,34) tok/s**. O contador mostrou 37 esperas de prefill e uma espera para cada um dos sete forwards de decode; zero tokens de atenção CPU e zero fallback. Os oito IDs repetiram em todas as rodadas.
+
+Havia processos ChatGPT e Codex ativos. Numa amostra separada de três segundos após o benchmark, esses processos acumularam 0,47 segundos de CPU e ocupavam cerca de 1,1 GiB de memória residente combinada. Não medi uso de GPU nem atividade do sistema durante cada rodada; a observação confirma carga concorrente, mas não permite atribuir a ela a diferença de throughput.
