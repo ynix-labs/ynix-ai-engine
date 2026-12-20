@@ -277,3 +277,16 @@ Na RX 580, prompt `Oi`, oito tokens solicitados, com a mesma configuração Rele
 | Qwen2.5 Coder 3B Q4_K_M | 286 → 214 (−25,2%) | 395 → 323 (−72) | 109 | 763 | 0 |
 
 As duas execuções repetiram os IDs greedy em cada processo e preservaram as respostas observadas. O número menor decorre da cópia Q/K/V agrupada; os tempos medidos nessa rodada oscilaram e não sustentam uma afirmação de redução de latência. Depois do cache aquecido, as esperas de prefill e decode não mudam. O próximo alvo segue sendo manter ativações/KV no dispositivo para retirar as 109 esperas por passo do decode.
+
+### Upload ligado à projeção Vulkan — 20/12/2026
+
+As cópias frias de pesos em lote agora são registradas no mesmo command buffer da projeção que as consome. Uma barreira de memória transferência→shader garante a visibilidade dos dados; a fence continua no fim da projeção, quando a CPU precisa ler a saída. O teste Vulkan de pesos frios confirma que três pesos F32 são copiados e calculados com uma submissão e uma espera, mantendo os resultados iguais à CPU.
+
+Build Release e `ctest` passaram com Vulkan ativo na RX 580 e com o ICD desativado. Benchmark de duas rodadas, prompt `Oi`, oito tokens solicitados; a primeira rodada é fria e a segunda usa cache aquecido:
+
+| Modelo | Esperas no prefill frio antes → depois | Esperas no prefill aquecido | Esperas no decode | Decode aquecido | Fallback CPU |
+|---|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | 399 → 255 (−144) | 109 | 763 | 6,38 tokens/s | 0 |
+| Qwen2.5 Coder 3B Q4_K_M | 395 → 251 (−144) | 109 | 763 | 7,32 tokens/s | 0 |
+
+Os IDs greedy repetiram; a resposta encerrou por EOS após sete forwards incrementais. O contador `Weight uploads` agora inclui submissões mistas que contêm cópias e cálculo. Essa alteração reduz 144 esperas durante a primeira carga, mas não muda a contagem de esperas no cache aquecido nem no decode. Não há evidência de aceleração sustentada; eliminar as 109 esperas por passo exige executar atenção e operadores intermediários na GPU.

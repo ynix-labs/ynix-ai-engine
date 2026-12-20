@@ -429,8 +429,8 @@ void test_vulkan_batched_weight_uploads() {
     require(outputs->size() == requests.size(), "Vulkan cold-weight batch returned wrong projection count");
     require(backend->weight_upload_submission_count() == 1,
             "Vulkan did not combine cold projection weights into one upload submission");
-    require(backend->queue_submission_count() == 2 && backend->fence_wait_count() == 2,
-            "Vulkan cold-weight batch should use one upload wait and one compute wait");
+    require(backend->queue_submission_count() == 1 && backend->fence_wait_count() == 1,
+            "Vulkan cold-weight batch should combine upload and compute into one wait");
     for (std::size_t i = 0; i < requests.size(); ++i) {
         const auto expected = ynix_ai_engine::cpu_matvec(tensors[i], weight_bytes[i], input);
         for (std::size_t row = 0; row < expected.size(); ++row)

@@ -69,6 +69,8 @@ struct VulkanBackend::Impl {
     std::size_t queue_submissions{};
     std::size_t fence_waits{};
     std::size_t weight_upload_submissions{};
+    bool command_buffer_recording{};
+    bool pending_weight_copies{};
     Buffer staging;
     Buffer input;
     Buffer output;
@@ -373,27 +375,47 @@ struct VulkanBackend::Impl {
     }
 
     void begin_commands() {
+        if (command_buffer_recording) return;
         check_vk(vkResetCommandBuffer(command_buffer, 0), "vkResetCommandBuffer");
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         check_vk(vkBeginCommandBuffer(command_buffer, &begin), "vkBeginCommandBuffer");
+        command_buffer_recording = true;
     }
 
     void submit_commands(bool weight_upload = false) {
         check_vk(vkEndCommandBuffer(command_buffer), "vkEndCommandBuffer");
+        command_buffer_recording = false;
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &command_buffer;
         check_vk(vkResetFences(device, 1, &submit_fence), "vkResetFences");
         check_vk(vkQueueSubmit(queue, 1, &submit, submit_fence), "vkQueueSubmit");
         ++queue_submissions;
-        if (weight_upload) ++weight_upload_submissions;
+        if (weight_upload || pending_weight_copies) ++weight_upload_submissions;
         check_vk(vkWaitForFences(device, 1, &submit_fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         ++fence_waits;
+        pending_weight_copies = false;
+    }
+
+    void record_weight_upload_barrier() {
+        if (!pending_weight_copies) return;
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                             1, &barrier, 0, nullptr, 0, nullptr);
+    }
+
+    void flush_pending_uploads_noexcept() noexcept {
+        if (!command_buffer_recording || !pending_weight_copies) return;
+        try { submit_commands(true); } catch (...) { command_buffer_recording = false; }
     }
 
     Buffer& ensure_weights(const std::byte* key, std::span<const std::byte> bytes) {
         if (const auto found = weight_buffers.find(key); found != weight_buffers.end()) return found->second;
+        if (pending_weight_copies) submit_commands(true);
         if (rejected_weights.contains(key)) throw std::runtime_error("tensor ja marcado para fallback CPU");
         if (memory_budget_supported) {
             refresh_memory_budget();
@@ -488,6 +510,7 @@ struct VulkanBackend::Impl {
                 std::min(effective_weight_budget, resident_weight_bytes);
             if (requested_bytes > remaining_budget) return upload_individually();
 
+            if (pending_weight_copies) submit_commands(true);
             weight_buffers.reserve(weight_buffers.size() + pending.size());
             std::size_t allocated_bytes = 0;
             for (auto& item : pending) {
@@ -509,7 +532,7 @@ struct VulkanBackend::Impl {
                 VkBufferCopy copy{item.staging_offset, 0, item.bytes.size()};
                 vkCmdCopyBuffer(command_buffer, staging.handle, item.buffer.handle, 1, &copy);
             }
-            submit_commands(true);
+            pending_weight_copies = true;
 
             for (auto& item : pending) {
                 const auto allocation = static_cast<std::size_t>(item.buffer.allocation_size);
@@ -519,6 +542,7 @@ struct VulkanBackend::Impl {
                 item.committed = true;
             }
         } catch (...) {
+            flush_pending_uploads_noexcept();
             for (auto& item : pending) {
                 if (item.committed) continue;
                 destroy_buffer(item.buffer);
@@ -598,14 +622,14 @@ struct VulkanBackend::Impl {
                 {gate_bytes.data(), gate_bytes.first(gate_rows * gate_row_bytes)},
                 {up_bytes.data(), up_bytes.first(up_rows * up_row_bytes)},
                 {down_bytes.data(), down_bytes.first(down_rows * down_row_bytes)}}};
-            const auto weight_buffers_batch = ensure_weights_batch(weight_requests);
-            auto& gate_buffer = *weight_buffers_batch[0];
-            auto& up_buffer = *weight_buffers_batch[1];
-            auto& down_buffer = *weight_buffers_batch[2];
             ensure_host_buffer(input, input_size);
             ensure_host_buffer(output, result_size);
             ensure_device_buffer(temporary, workspace_size);
             std::memcpy(input.mapped, values.data(), static_cast<std::size_t>(input_size));
+            const auto weight_buffers_batch = ensure_weights_batch(weight_requests);
+            auto& gate_buffer = *weight_buffers_batch[0];
+            auto& up_buffer = *weight_buffers_batch[1];
+            auto& down_buffer = *weight_buffers_batch[2];
 
             const auto set_descriptors = [&](VkDescriptorSet set, Buffer& weights, VkDeviceSize weight_size,
                                              Buffer& input_buffer, VkDeviceSize input_range,
@@ -633,6 +657,7 @@ struct VulkanBackend::Impl {
                             temporary, workspace_size, output, result_size);
 
             begin_commands();
+            record_weight_upload_barrier();
             VkBufferMemoryBarrier input_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
             input_barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
             input_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -721,6 +746,7 @@ struct VulkanBackend::Impl {
             std::memcpy(result.data(), output.mapped, static_cast<std::size_t>(result_size));
             return result;
         } catch (...) {
+            flush_pending_uploads_noexcept();
             return std::nullopt;
         }
     }
@@ -744,7 +770,6 @@ struct VulkanBackend::Impl {
             width / block_width * (tensor.type == 8 ? 34 : tensor.type == 12 ? 144 : tensor.type == 13 ? 176 : tensor.type == 14 ? 210 : 0);
         if (row_bytes == 0 || rows > bytes.size() / row_bytes) return std::nullopt;
         try {
-            auto& weight_buffer = ensure_weights(bytes.data(), bytes.first(rows * row_bytes));
             const auto input_bytes = values.size_bytes();
             const auto output_bytes = rows * sizeof(float);
             ensure_host_buffer(input, input_bytes);
@@ -761,6 +786,10 @@ struct VulkanBackend::Impl {
                 properties.limits.maxComputeWorkGroupCount[0]);
             rows_per_dispatch -= rows_per_dispatch % period;
             if (rows_per_dispatch == 0) return std::nullopt;
+
+            const std::array<WeightUploadRequest, 1> upload_request{{
+                {bytes.data(), bytes.first(rows * row_bytes)}}};
+            auto& weight_buffer = *ensure_weights_batch(upload_request)[0];
 
             const auto chunk_count = (rows + rows_per_dispatch - 1) / rows_per_dispatch;
             for (std::size_t first_chunk = 0; first_chunk < chunk_count; first_chunk += descriptor_sets.size()) {
@@ -788,6 +817,7 @@ struct VulkanBackend::Impl {
                     vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
                 }
                 begin_commands();
+                record_weight_upload_barrier();
                 VkBufferMemoryBarrier input_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
                 input_barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
                 input_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -826,6 +856,7 @@ struct VulkanBackend::Impl {
             std::memcpy(result.data(), output.mapped, output_bytes);
             return result;
         } catch (...) {
+            flush_pending_uploads_noexcept();
             return std::nullopt;
         }
     }
@@ -884,9 +915,6 @@ struct VulkanBackend::Impl {
                 total_rows += rows;
             }
 
-            const auto uploaded_weights = ensure_weights_batch(upload_requests);
-            for (std::size_t i = 0; i < work.size(); ++i) work[i].weights = uploaded_weights[i];
-
             if (values.size_bytes() > max_range || total_rows > max_range / sizeof(float) || total_rows > UINT32_MAX)
                 return std::nullopt;
             const auto input_bytes = values.size_bytes();
@@ -894,6 +922,9 @@ struct VulkanBackend::Impl {
             ensure_host_buffer(input, input_bytes);
             ensure_host_buffer(output, output_bytes);
             std::memcpy(input.mapped, values.data(), input_bytes);
+
+            const auto uploaded_weights = ensure_weights_batch(upload_requests);
+            for (std::size_t i = 0; i < work.size(); ++i) work[i].weights = uploaded_weights[i];
 
             for (std::size_t index = 0; index < work.size(); ++index) {
                 const auto& item = work[index];
@@ -914,6 +945,7 @@ struct VulkanBackend::Impl {
             }
 
             begin_commands();
+            record_weight_upload_barrier();
             VkBufferMemoryBarrier input_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
             input_barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
             input_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -957,6 +989,7 @@ struct VulkanBackend::Impl {
                 results.emplace_back(output_values + item.output_base, output_values + item.output_base + item.rows);
             return results;
         } catch (...) {
+            flush_pending_uploads_noexcept();
             return std::nullopt;
         }
     }
@@ -1020,8 +1053,6 @@ struct VulkanBackend::Impl {
                 work.push_back({&tensor, nullptr, rows, row_bytes, total_rows});
                 total_rows += rows;
             }
-            const auto uploaded_weights = ensure_weights_batch(upload_requests);
-            for (std::size_t i = 0; i < work.size(); ++i) work[i].weights = uploaded_weights[i];
             if (total_rows == 0 || token_count > max_range / sizeof(float) / total_rows ||
                 token_count * total_rows > UINT32_MAX) return std::nullopt;
             const auto output_values_count = token_count * total_rows;
@@ -1030,6 +1061,9 @@ struct VulkanBackend::Impl {
             ensure_host_buffer(input, input_bytes);
             ensure_host_buffer(output, output_bytes);
             std::memcpy(input.mapped, token_major_values.data(), input_bytes);
+
+            const auto uploaded_weights = ensure_weights_batch(upload_requests);
+            for (std::size_t i = 0; i < work.size(); ++i) work[i].weights = uploaded_weights[i];
 
             for (std::size_t index = 0; index < work.size(); ++index) {
                 const auto& item = work[index];
@@ -1050,6 +1084,7 @@ struct VulkanBackend::Impl {
             }
 
             begin_commands();
+            record_weight_upload_barrier();
             VkBufferMemoryBarrier input_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
             input_barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
             input_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -1104,6 +1139,7 @@ struct VulkanBackend::Impl {
             }
             return results;
         } catch (...) {
+            flush_pending_uploads_noexcept();
             return std::nullopt;
         }
     }
