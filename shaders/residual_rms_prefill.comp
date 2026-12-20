@@ -1,0 +1,137 @@
+#version 450
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer AttentionBuffer { float attention[]; };
+layout(set = 0, binding = 1, std430) readonly buffer HostValuesBuffer { float host_values[]; };
+layout(set = 0, binding = 2, std430) buffer OutputBuffer { float output_values[]; };
+layout(set = 0, binding = 3, std430) readonly buffer DeviceResidualBuffer { float device_residual[]; };
+layout(push_constant) uniform Parameters {
+    uint hidden_width;
+    uint residual_offset;
+    uint norm_offset;
+    uint epsilon_bits;
+    uint mode;
+    uint unused0;
+    uint unused1;
+    uint unused2;
+} parameters;
+
+shared float inverse_rms;
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    if (parameters.mode == 0u) {
+        if (lane == 0u) {
+            precise float sum_squares = 0.0;
+            for (uint i = 0u; i < parameters.hidden_width; ++i) {
+                precise float value = attention[i] + host_values[parameters.residual_offset + i];
+                sum_squares = sum_squares + value * value;
+            }
+            float epsilon = uintBitsToFloat(parameters.epsilon_bits);
+            inverse_rms = 1.0 / sqrt(sum_squares / float(parameters.hidden_width) + epsilon);
+        }
+        barrier();
+        for (uint i = lane; i < parameters.hidden_width; i += 128u) {
+            float value = attention[i] + host_values[parameters.residual_offset + i];
+            output_values[i] = value;
+            output_values[parameters.hidden_width + i] =
+                value * inverse_rms * host_values[parameters.norm_offset + i];
+        }
+        return;
+    }
+
+    if (parameters.mode == 2u) {
+        if (lane == 0u) {
+            precise float sum_squares = 0.0;
+            for (uint i = 0u; i < parameters.hidden_width; ++i) {
+                precise float value = attention[i] + device_residual[parameters.residual_offset + i];
+                sum_squares = sum_squares + value * value;
+            }
+            float epsilon = uintBitsToFloat(parameters.epsilon_bits);
+            inverse_rms = 1.0 / sqrt(sum_squares / float(parameters.hidden_width) + epsilon);
+        }
+        barrier();
+        for (uint i = lane; i < parameters.hidden_width; i += 128u) {
+            float value = attention[i] + device_residual[parameters.residual_offset + i];
+            output_values[i] = value;
+            output_values[parameters.hidden_width + i] =
+                value * inverse_rms * host_values[parameters.norm_offset + i];
+        }
+        return;
+    }
+
+    if (parameters.mode == 3u) {
+        if (lane == 0u) {
+            precise float sum_squares = 0.0;
+            for (uint i = 0u; i < parameters.hidden_width; ++i) {
+                precise float value = host_values[parameters.residual_offset + i];
+                sum_squares = sum_squares + value * value;
+            }
+            float epsilon = uintBitsToFloat(parameters.epsilon_bits);
+            inverse_rms = 1.0 / sqrt(sum_squares / float(parameters.hidden_width) + epsilon);
+        }
+        barrier();
+        for (uint i = lane; i < parameters.hidden_width; i += 128u) {
+            float value = host_values[parameters.residual_offset + i];
+            output_values[i] = value;
+            output_values[parameters.hidden_width + i] =
+                value * inverse_rms * host_values[parameters.norm_offset + i];
+        }
+        return;
+    }
+
+    if (parameters.mode == 4u) {
+        if (lane == 0u) {
+            precise float sum_squares = 0.0;
+            for (uint i = 0u; i < parameters.hidden_width; ++i) {
+                precise float value = attention[i];
+                sum_squares = sum_squares + value * value;
+            }
+            float epsilon = uintBitsToFloat(parameters.epsilon_bits);
+            inverse_rms = 1.0 / sqrt(sum_squares / float(parameters.hidden_width) + epsilon);
+        }
+        barrier();
+        for (uint i = lane; i < parameters.hidden_width; i += 128u)
+            output_values[i] = attention[i] * inverse_rms * host_values[parameters.norm_offset + i];
+        return;
+    }
+
+    if (parameters.mode == 5u) {
+        uint token = gl_WorkGroupID.y;
+        if (token >= parameters.unused0) return;
+        uint attention_base = token * parameters.hidden_width;
+        uint residual_base = parameters.residual_offset + attention_base;
+        uint output_base = token * parameters.hidden_width;
+        uint normalized_base = parameters.hidden_width * parameters.unused0 + output_base;
+        if (lane == 0u) {
+            precise float sum_squares = 0.0;
+            for (uint i = 0u; i < parameters.hidden_width; ++i) {
+                precise float value = attention[attention_base + i] + host_values[residual_base + i];
+                sum_squares = sum_squares + value * value;
+            }
+            float epsilon = uintBitsToFloat(parameters.epsilon_bits);
+            inverse_rms = 1.0 / sqrt(sum_squares / float(parameters.hidden_width) + epsilon);
+        }
+        barrier();
+        for (uint i = lane; i < parameters.hidden_width; i += 128u) {
+            float value = attention[attention_base + i] + host_values[residual_base + i];
+            output_values[output_base + i] = value;
+            output_values[normalized_base + i] =
+                value * inverse_rms * host_values[parameters.norm_offset + i];
+        }
+        return;
+    }
+
+    if (parameters.mode == 6u) {
+        uint index = gl_GlobalInvocationID.x;
+        uint value_count = parameters.hidden_width * parameters.unused0;
+        if (index < value_count) {
+            output_values[index] = attention[index] + device_residual[index];
+        }
+        return;
+    }
+
+    uint index = gl_GlobalInvocationID.x;
+    if (index < parameters.hidden_width)
+        output_values[index] = attention[index] + host_values[parameters.residual_offset + index];
+}

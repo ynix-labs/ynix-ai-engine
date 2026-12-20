@@ -96,7 +96,9 @@ void CpuKvCache::append(std::size_t layer_index, std::size_t position,
     auto& layer = layers_[layer_index];
     const auto current_length = layer.keys.size() / kv_width;
     if (current_length != position)
-        throw std::invalid_argument("KV cache exige posicoes sequenciais por camada");
+        throw std::invalid_argument("KV cache exige posicoes sequenciais por camada (layer=" +
+            std::to_string(layer_index) + ", atual=" + std::to_string(current_length) +
+            ", solicitado=" + std::to_string(position) + ")");
     layer.keys.insert(layer.keys.end(), key.begin(), key.end());
     layer.values.insert(layer.values.end(), value.begin(), value.end());
 }

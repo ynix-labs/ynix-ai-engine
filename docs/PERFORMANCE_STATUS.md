@@ -484,3 +484,16 @@ Repeti seis rodadas por modelo no mesmo build Release `build-gcc`, com o mesmo p
 | Qwen2.5 Coder 3B Q4_K_M | 28,80 (28,63–29,01) tok/s | 7,45 (7,39–7,54) tok/s | 73 | 7 / 7 | 8/8 repetidos |
 
 As cinco rodadas aquecidas variaram pouco nesta amostra, e cada forward de decode usou uma espera Vulkan. A primeira rodada demorou mais por incluir carregamento e aquecimento. As taxas ficaram próximas da série anterior; a presença dos processos ChatGPT, sem medir o uso instantâneo de CPU/GPU de cada processo, não permite atribuir causalmente diferenças à carga concorrente. Os oito tokens repetidos não substituem a validação greedy até EOS, registrada separadamente.
+
+### Prefill QKV fundido por layer — 20/12/2026
+
+O caminho Qwen2/Qwen3 agora submete QKV em lote, Q/K norm, RoPE, atenção causal, projeção O e MLP no mesmo command buffer por layer, em blocos de até 128 tokens. O fixture de três tokens compara saída e K/V com CPU e exige uma submissão/fence. Build Release e `ctest` passaram com Vulkan ativo e `VK_ICD_FILENAMES` inválido.
+
+No prompt de 55 repetições de `teste` (63 tokens Qwen3; 84 Qwen2.5), seis execuções por modelo e primeira descartada, as cinco aquecidas mediram:
+
+| Modelo | Prefill mediana (faixa) | Decode mediana (faixa) | Esperas prefill | CPU atenção / fallback |
+|---|---:|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | 28,84 (28,22–29,14) tok/s | 5,63 (5,61–5,65) tok/s | 37 | 0 / 0 |
+| Qwen2.5 Coder 3B Q4_K_M | 37,97 (37,83–38,23) tok/s | 7,18 (7,08–7,21) tok/s | 37 | 0 / 0 |
+
+As medianas anteriores de prefill eram 21,70 e 29,00 tok/s, com 73 esperas; os ganhos observados foram 33% e 31%. O decode atual ficou abaixo das séries anteriores (5,80 e 7,41 tok/s), mas havia carga concorrente e o uso instantâneo de CPU/GPU não foi controlado, então não é possível atribuir a diferença ao código. O Qwen3 coincidiu com `llama.cpp` Vulkan por 128 IDs no prompt longo (sem chegar a EOS dentro do limite); o Qwen2.5 coincidiu por 11 IDs e encerrou em EOS `151645`. A validação de Qwen3 até EOS segue pendente.

@@ -657,7 +657,7 @@ void test_vulkan_fused_qkv_attention() {
         const auto expected = ynix_ai_engine::cpu_matvec(o_tensor, o_weights, attended);
 
         const auto actual = backend->try_qkv_attention_output(
-            0, position, 8, query_heads, kv_heads, head_dimension, 1e-6f, 10000.0f,
+            0, position, 8, 1, query_heads, kv_heads, head_dimension, 1e-6f, 10000.0f,
             requests, input, q_norm, k_norm, q_bias, k_bias, v_bias, o_tensor, o_weights);
         require(actual.has_value(), "Vulkan fused QKV-attention did not execute");
         require(actual->output.size() == output_width && actual->key.size() == kv_width &&
@@ -717,7 +717,7 @@ void test_vulkan_fused_qkv_attention() {
     backend->reset_kv_cache();
     backend->reset_submission_counters();
     const auto full_layer = backend->try_qkv_attention_output(
-        0, 0, 8, query_heads, kv_heads, head_dimension, 1e-6f, 10000.0f,
+        0, 0, 8, 1, query_heads, kv_heads, head_dimension, 1e-6f, 10000.0f,
         requests, input, q_norm, k_norm, q_bias, k_bias, v_bias, o_tensor, o_weights, &ffn);
     require(full_layer.has_value(), "Vulkan full attention+MLP layer did not execute");
     require(full_layer->output.size() == output_width,
@@ -729,6 +729,92 @@ void test_vulkan_fused_qkv_attention() {
     }
     require(backend->queue_submission_count() == 1 && backend->fence_wait_count() == 1,
             "Vulkan full attention+MLP layer must use one queue submission and fence");
+
+    constexpr std::size_t batch_tokens = 3;
+    backend->reset_kv_cache();
+    backend->reset_submission_counters();
+    std::vector<float> batch_inputs(batch_tokens * input_width);
+    std::vector<float> batch_residuals(batch_tokens * output_width);
+    std::vector<float> expected_attention_batch(batch_tokens * output_width);
+    std::vector<float> expected_batch(batch_tokens * output_width);
+    std::vector<float> expected_keys(batch_tokens * kv_width);
+    std::vector<float> expected_values(batch_tokens * kv_width);
+    ynix_ai_engine::CpuKvCache batch_reference(1, 8, query_heads, kv_heads, head_dimension);
+    for (std::size_t token = 0; token < batch_tokens; ++token) {
+        const auto token_input = make_weights(input_width, 0.41f, 83 + token * 11);
+        std::copy(token_input.begin(), token_input.end(),
+                  batch_inputs.begin() + static_cast<std::ptrdiff_t>(token * input_width));
+        const auto token_residual = make_weights(output_width, 0.23f, 97 + token * 7);
+        std::copy(token_residual.begin(), token_residual.end(),
+                  batch_residuals.begin() + static_cast<std::ptrdiff_t>(token * output_width));
+
+        auto token_q = ynix_ai_engine::cpu_matvec(q_tensor, q_weights, token_input);
+        auto token_k = ynix_ai_engine::cpu_matvec(k_tensor, k_weights, token_input);
+        auto token_v = ynix_ai_engine::cpu_matvec(v_tensor, v_weights, token_input);
+        for (std::size_t i = 0; i < token_q.size(); ++i) token_q[i] += q_bias[i];
+        for (std::size_t i = 0; i < token_k.size(); ++i) token_k[i] += k_bias[i];
+        for (std::size_t i = 0; i < token_v.size(); ++i) token_v[i] += v_bias[i];
+        for (std::size_t head = 0; head < query_heads; ++head)
+            ynix_ai_engine::cpu_rms_norm(
+                std::span<float>(token_q).subspan(head * head_dimension, head_dimension), q_norm, 1e-6f);
+        ynix_ai_engine::cpu_rms_norm(token_k, k_norm, 1e-6f);
+        ynix_ai_engine::cpu_rope(token_q, query_heads, head_dimension, token, 10000.0f);
+        ynix_ai_engine::cpu_rope(token_k, kv_heads, head_dimension, token, 10000.0f);
+        std::copy(token_k.begin(), token_k.end(),
+                  expected_keys.begin() + static_cast<std::ptrdiff_t>(token * kv_width));
+        std::copy(token_v.begin(), token_v.end(),
+                  expected_values.begin() + static_cast<std::ptrdiff_t>(token * kv_width));
+        batch_reference.append(0, token, token_k, token_v);
+        std::vector<float> token_attended(query_width);
+        batch_reference.attend(0, token, token_q, token_attended);
+        auto token_expected = ynix_ai_engine::cpu_matvec(o_tensor, o_weights, token_attended);
+        std::copy(token_expected.begin(), token_expected.end(),
+                  expected_attention_batch.begin() + static_cast<std::ptrdiff_t>(token * output_width));
+        for (std::size_t i = 0; i < output_width; ++i) token_expected[i] += token_residual[i];
+        auto token_normalized = token_expected;
+        ynix_ai_engine::cpu_rms_norm(token_normalized, ffn_norm, 1e-6f);
+        auto token_gate = ynix_ai_engine::cpu_matvec(gate_tensor, gate_weights, token_normalized);
+        auto token_up = ynix_ai_engine::cpu_matvec(up_tensor, up_weights, token_normalized);
+        ynix_ai_engine::cpu_silu(token_gate);
+        for (std::size_t i = 0; i < intermediate_width; ++i) token_gate[i] *= token_up[i];
+        const auto token_down = ynix_ai_engine::cpu_matvec(down_tensor, down_weights, token_gate);
+        for (std::size_t i = 0; i < output_width; ++i)
+            expected_batch[token * output_width + i] = token_expected[i] + token_down[i];
+    }
+    const auto attention_batch = backend->try_qkv_attention_output(
+        0, 0, 8, batch_tokens, query_heads, kv_heads, head_dimension, 1e-6f, 10000.0f,
+        requests, batch_inputs, q_norm, k_norm, q_bias, k_bias, v_bias, o_tensor, o_weights);
+    require(attention_batch.has_value(), "Vulkan batched QKV-attention path did not execute");
+    for (std::size_t i = 0; i < expected_keys.size(); ++i) {
+        near(attention_batch->key[i], expected_keys[i], 2e-5f,
+             "Vulkan batched QKV key transform differs from CPU reference");
+        near(attention_batch->value[i], expected_values[i], 2e-5f,
+             "Vulkan batched QKV value transform differs from CPU reference");
+    }
+    for (std::size_t i = 0; i < expected_attention_batch.size(); ++i)
+        near(attention_batch->output[i], expected_attention_batch[i], 5e-4f,
+             "Vulkan batched QKV-attention differs from CPU reference");
+    backend->reset_kv_cache();
+    backend->reset_submission_counters();
+    const ynix_ai_engine::VulkanFfnRequest batch_ffn{batch_residuals, ffn_norm, ffn_requests};
+    const auto fused_batch = backend->try_qkv_attention_output(
+        0, 0, 8, batch_tokens, query_heads, kv_heads, head_dimension, 1e-6f, 10000.0f,
+        requests, batch_inputs, q_norm, k_norm, q_bias, k_bias, v_bias, o_tensor, o_weights, &batch_ffn);
+    require(fused_batch.has_value(), "Vulkan batched QKV-attention+MLP path did not execute");
+    require(fused_batch->output.size() == expected_batch.size() &&
+            fused_batch->key.size() == expected_keys.size() && fused_batch->value.size() == expected_values.size(),
+            "Vulkan batched QKV-attention+MLP returned the wrong shape");
+    for (std::size_t i = 0; i < expected_batch.size(); ++i)
+        near(fused_batch->output[i], expected_batch[i], 7e-4f,
+             "Vulkan batched QKV-attention+MLP differs from CPU reference");
+    for (std::size_t i = 0; i < expected_keys.size(); ++i) {
+        near(fused_batch->key[i], expected_keys[i], 2e-5f,
+             "Vulkan batched QKV key transform differs from CPU reference");
+        near(fused_batch->value[i], expected_values[i], 2e-5f,
+             "Vulkan batched QKV value transform differs from CPU reference");
+    }
+    require(backend->queue_submission_count() == 1 && backend->fence_wait_count() == 1,
+            "Vulkan batched QKV-attention+MLP must use one queue submission and fence");
 }
 
 void test_vulkan_qwen_decode_chain() {

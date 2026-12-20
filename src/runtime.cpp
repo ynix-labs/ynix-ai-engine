@@ -676,7 +676,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
             }
             const VulkanFfnRequest ffn{residual, ffn_norm, ffn_projections};
             auto fused = vulkan_->try_qkv_attention_output(
-                layer, position, gpu_attention_context_capacity_, config_.query_heads, config_.kv_heads,
+                layer, position, gpu_attention_context_capacity_, 1, config_.query_heads, config_.kv_heads,
                 config_.head_dimension, config_.rms_norm_epsilon, config_.rope_frequency_base,
                 requests, normalized, q_norm, k_norm, q_bias, k_bias, v_bias,
                 output_projection, model_.tensor_data(output_projection), &ffn);
@@ -792,6 +792,61 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
         for (std::size_t token = 0; token < token_count; ++token)
             cpu_rms_norm(std::span<float>(normalized).subspan(token * hidden_width, hidden_width),
                          attention_norm, config_.rms_norm_epsilon);
+
+        if (vulkan_ && gpu_attention_preferred_) {
+            const std::array<std::string, 3> qkv_names{
+                prefix + "attn_q.weight", prefix + "attn_k.weight", prefix + "attn_v.weight"};
+            std::array<VulkanMatVecRequest, 3> qkv_requests{};
+            for (std::size_t index = 0; index < qkv_requests.size(); ++index) {
+                const auto& item = tensor(qkv_names[index]);
+                qkv_requests[index] = {&item, model_.tensor_data(item)};
+            }
+            const auto q_norm = config_.architecture == "qwen3" ? vector(prefix + "attn_q_norm.weight")
+                                                                   : std::vector<float>{};
+            const auto k_norm = config_.architecture == "qwen3" ? vector(prefix + "attn_k_norm.weight")
+                                                                   : std::vector<float>{};
+            const auto q_bias = has_tensor(prefix + "attn_q.bias") ? vector(prefix + "attn_q.bias")
+                                                                    : std::vector<float>{};
+            const auto k_bias = has_tensor(prefix + "attn_k.bias") ? vector(prefix + "attn_k.bias")
+                                                                    : std::vector<float>{};
+            const auto v_bias = has_tensor(prefix + "attn_v.bias") ? vector(prefix + "attn_v.bias")
+                                                                    : std::vector<float>{};
+            const auto ffn_norm = vector(prefix + "ffn_norm.weight");
+            const std::array<std::string, 3> ffn_names{
+                prefix + "ffn_gate.weight", prefix + "ffn_up.weight", prefix + "ffn_down.weight"};
+            std::array<VulkanMatVecRequest, 3> ffn_projections{};
+            for (std::size_t index = 0; index < ffn_projections.size(); ++index) {
+                const auto& item = tensor(ffn_names[index]);
+                ffn_projections[index] = {&item, model_.tensor_data(item)};
+            }
+            const VulkanFfnRequest ffn_request{residual, ffn_norm, ffn_projections,
+                                               config_.rms_norm_epsilon};
+            const auto& output_projection = tensor(prefix + "attn_output.weight");
+            auto fused = vulkan_->try_qkv_attention_output(
+                layer, 0, gpu_attention_context_capacity_, token_count,
+                config_.query_heads, config_.kv_heads, config_.head_dimension,
+                config_.rms_norm_epsilon, config_.rope_frequency_base, qkv_requests, normalized,
+                q_norm, k_norm, q_bias, k_bias, v_bias, output_projection,
+                model_.tensor_data(output_projection), &ffn_request);
+            if (fused) {
+                const auto expected_hidden = token_count * hidden_width;
+                const auto expected_kv = token_count * kv_width;
+                if (fused->output.size() != expected_hidden || fused->key.size() != expected_kv ||
+                    fused->value.size() != expected_kv)
+                    throw std::runtime_error("saida QKV/MLP fundida com largura inesperada no prefill");
+                for (std::size_t token = 0; token < token_count; ++token) {
+                    kv_cache_.append(layer, token,
+                        std::span<const float>(fused->key).subspan(token * kv_width, kv_width),
+                        std::span<const float>(fused->value).subspan(token * kv_width, kv_width));
+                }
+                hidden = std::move(fused->output);
+                ++gpu_batch_submissions_;
+                ++gpu_fused_mlp_submissions_;
+                ++gpu_attention_batches_;
+                gpu_attention_tokens_ += token_count;
+                continue;
+            }
+        }
 
         auto qkv = matvec_token_batch({prefix + "attn_q.weight", prefix + "attn_k.weight",
                                        prefix + "attn_v.weight"}, normalized, token_count, hidden_width);

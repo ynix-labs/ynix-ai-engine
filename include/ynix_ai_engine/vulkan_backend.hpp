@@ -107,7 +107,7 @@ public:
     // Decode path: Q/K/V projections, QK normalization, RoPE, KV append,
     // causal attention and O projection share one command submission.
     std::optional<VulkanQkvAttentionResult> try_qkv_attention_output(
-        std::size_t layer, std::size_t position, std::size_t max_context,
+        std::size_t layer, std::size_t position, std::size_t max_context, std::size_t token_count,
         std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
         float rms_norm_epsilon, float rope_frequency_base,
         std::span<const VulkanMatVecRequest> qkv_projections,
