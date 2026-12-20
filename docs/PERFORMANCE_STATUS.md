@@ -537,3 +537,9 @@ No Qwen3 4B Q8_0, sem alteração do kernel Q8, seis rodadas no Release `build-g
 ### Qwen3 4B BF16 sob pressão de VRAM — 20/12/2026
 
 O GGUF BF16 de 8,05 GB executou com orçamento Vulkan automático e fallback híbrido. Em seis rodadas (primeira descartada), o decode mediano foi **4,06 (4,05–4,07) tok/s** e o prefill **8,23 (8,19–8,26) tok/s**. O benchmark reportou 5.544 MiB device-local, 3.298 fallbacks de GEMV e 560 tokens de atenção CPU por rodada; os IDs repetiram. A comparação com `llama.cpp` CPU coincidiu nos sete IDs de `Oi` até EOS `151645`. Isso valida a recuperação híbrida para esta carga curta, mas a taxa é baixa e contextos longos/pressão variável não foram medidos.
+
+### GEMV F16/BF16 lê pares half em uma palavra — 20/12/2026
+
+Para decode de um token, o shader agora carrega os dois pesos F16/BF16 adjacentes com uma leitura de 32 bits e os multiplica pelas duas ativações correspondentes. O fixture Vulkan usa pesos alternados (1,0 e 0,5) para ambos os tipos, exercitando ordem e extração dos halfs; CTest passou com Vulkan ativo e com ICD inválido.
+
+No Qwen3 4B BF16 de 8,05 GB, sob o orçamento Vulkan automático, seis execuções (primeira descartada) mediram decode mediano de **4,39 (4,38–4,40) tok/s**, contra baseline de **4,06 (4,05–4,07)** (+8%). Prefill ficou em **8,28 (8,27–8,31)** tok/s; a variante manteve 5.544 MiB device-local, 3.298 fallbacks GEMV e 560 tokens de atenção CPU. O comparador CPU confirmou os mesmos sete IDs até EOS `151645`. Não há GGUF F16 local para validar throughput real desse formato; apenas o fixture sintético cobre F16.

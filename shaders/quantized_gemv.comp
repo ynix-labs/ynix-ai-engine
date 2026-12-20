@@ -281,6 +281,27 @@ void main() {
             sum += weight0 * input_values[input_base] +
                    weight1 * input_values[input_base + 32u];
         }
+    } else if ((parameters.quant_type == 1u || parameters.quant_type == 30u) &&
+               (parameters.input_width & 1u) == 0u) {
+        // F16/BF16 store two adjacent values in one 32-bit word. Decode the
+        // packed pair once and accumulate both corresponding activations.
+        uint pair_count = parameters.input_width >> 1u;
+        for (uint pair = gl_LocalInvocationID.x; pair < pair_count; pair += gl_WorkGroupSize.x) {
+            uint packed = weights[(row_offset + pair * 4u) >> 2u];
+            float weight0;
+            float weight1;
+            if (parameters.quant_type == 30u) {
+                weight0 = uintBitsToFloat((packed & 0x0000ffffu) << 16u);
+                weight1 = uintBitsToFloat(packed & 0xffff0000u);
+            } else {
+                vec2 weights_half = unpackHalf2x16(packed);
+                weight0 = weights_half.x;
+                weight1 = weights_half.y;
+            }
+            uint input_index = token_index * input_stride + pair * 2u;
+            sum += weight0 * input_values[input_index] +
+                   weight1 * input_values[input_index + 1u];
+        }
     } else {
         for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
             float weight = matrix_value(row_offset, i, parameters.quant_type);

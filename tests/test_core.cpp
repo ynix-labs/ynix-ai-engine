@@ -261,10 +261,11 @@ void test_vulkan_quantized_matvec() {
     // The Vulkan weight cache is keyed by the address of immutable mapped weights.
     // Keep synthetic buffers alive for this backend's full lifetime to match that contract.
     std::vector<std::vector<std::byte>> cached_test_weights;
-    cached_test_weights.reserve(4);
-    for (const std::uint32_t type : {12u, 14u, 8u, 13u}) {
-        const std::size_t block_width = type == 8 ? 32 : 256;
-        const std::size_t block_bytes = type == 8 ? 34 : type == 12 ? 144 : type == 13 ? 176 : 210;
+    cached_test_weights.reserve(6);
+    for (const std::uint32_t type : {12u, 14u, 8u, 13u, 1u, 30u}) {
+        const std::size_t block_width = type == 8 ? 32 : type == 1 || type == 30 ? width : 256;
+        const std::size_t block_bytes = type == 8 ? 34 : type == 12 ? 144 :
+                                        type == 13 ? 176 : type == 14 ? 210 : width * 2;
         const std::size_t blocks_per_row = width / block_width;
         cached_test_weights.emplace_back(rows * blocks_per_row * block_bytes, std::byte{0});
         auto& weights = cached_test_weights.back();
@@ -288,13 +289,21 @@ void test_vulkan_quantized_matvec() {
                         block[i] = static_cast<std::byte>((i * 11u + row * 5u + block_index * 9u) & 0xffu);
                     for (std::size_t i = 48; i < block_bytes; ++i)
                         block[i] = static_cast<std::byte>((i * 17u + row * 3u + block_index * 7u) & 0xffu);
-                } else {
+                } else if (type == 14) {
                     for (std::size_t i = 0; i < 128; ++i)
                         block[i] = static_cast<std::byte>((i * 17u + row * 3u + block_index * 7u) & 0xffu);
                     for (std::size_t i = 128; i < 192; ++i)
                         block[i] = static_cast<std::byte>((i * 11u + row * 5u + block_index * 9u) & 0xffu);
                     for (std::size_t i = 192; i < 208; ++i) block[i] = std::byte{1};
                     block[209] = std::byte{0x3c};
+                } else {
+                    for (std::size_t i = 0; i < width; ++i) {
+                        const std::uint16_t bits = type == 1
+                            ? ((i & 1u) == 0u ? std::uint16_t{0x3c00} : std::uint16_t{0x3800})
+                            : ((i & 1u) == 0u ? std::uint16_t{0x3f80} : std::uint16_t{0x3f00});
+                        block[i * 2] = static_cast<std::byte>(bits & 0xffu);
+                        block[i * 2 + 1] = static_cast<std::byte>(bits >> 8u);
+                    }
                 }
             }
         }

@@ -218,3 +218,7 @@ O runtime atual gera com Qwen3 4B Q8_0 no backend Vulkan; os sete IDs de `Oi` co
 ## Qwen3 4B BF16 e fallback híbrido
 
 O GGUF BF16 de 8,05 GB excede o orçamento Vulkan disponível e executa em modo híbrido: benchmark observou 5.544 MiB device-local, 3.298 fallbacks de GEMV e 560 tokens de atenção CPU. O decode marcou 4,06 tok/s. A sequência greedy de sete IDs coincidiu com `llama.cpp` CPU até EOS `151645`. Isso comprova fallback funcional para uma geração curta; desempenho e estabilidade sob contextos longos ainda precisam de trabalho.
+
+## GEMV F16/BF16 pareado
+
+O shader carrega uma palavra de 32 bits com dois valores F16 ou BF16 e acumula os dois produtos. Fixtures Vulkan com pesos alternados validam ambos os formatos. No Qwen3 4B BF16 em modo híbrido, decode subiu de 4,06 para 4,39 tok/s (+8%) e os sete IDs de `Oi` coincidiram com `llama.cpp` CPU até EOS. F16 foi validado somente no fixture; uma execução GGUF F16 e cenários mais longos seguem pendentes.
