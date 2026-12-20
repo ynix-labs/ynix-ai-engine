@@ -519,6 +519,83 @@ void test_vulkan_causal_attention_and_output_projection() {
              "grown Vulkan KV cache differs from CPU attention+projection");
 }
 
+void test_vulkan_fused_qkv_attention() {
+    std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
+    try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
+    catch (const std::exception& error) {
+        std::cout << "Vulkan fused QKV-attention test skipped: " << error.what() << '\n';
+        return;
+    }
+
+    constexpr std::size_t query_heads = 2, kv_heads = 1, head_dimension = 4;
+    constexpr std::size_t input_width = 6, query_width = 8, kv_width = 4, output_width = 6;
+    auto make_weights = [](std::size_t count, float scale, std::size_t phase) {
+        std::vector<float> values(count);
+        for (std::size_t i = 0; i < count; ++i)
+            values[i] = std::sin(static_cast<float>(i + phase) * 0.37f) * scale;
+        return values;
+    };
+    auto to_bytes = [](const std::vector<float>& values) {
+        std::vector<std::byte> bytes(values.size() * sizeof(float));
+        std::memcpy(bytes.data(), values.data(), bytes.size());
+        return bytes;
+    };
+    const ynix_ai_engine::TensorInfo q_tensor{"q", {input_width, query_width}, 0, 0};
+    const ynix_ai_engine::TensorInfo k_tensor{"k", {input_width, kv_width}, 0, 0};
+    const ynix_ai_engine::TensorInfo v_tensor{"v", {input_width, kv_width}, 0, 0};
+    const ynix_ai_engine::TensorInfo o_tensor{"o", {query_width, output_width}, 0, 0};
+    const auto q_weights = to_bytes(make_weights(input_width * query_width, 0.23f, 0));
+    const auto k_weights = to_bytes(make_weights(input_width * kv_width, 0.19f, 9));
+    const auto v_weights = to_bytes(make_weights(input_width * kv_width, 0.17f, 17));
+    const auto o_weights = to_bytes(make_weights(query_width * output_width, 0.21f, 31));
+    const std::array<ynix_ai_engine::VulkanMatVecRequest, 3> requests{{
+        {&q_tensor, q_weights}, {&k_tensor, k_weights}, {&v_tensor, v_weights}}};
+    const auto q_bias = make_weights(query_width, 0.04f, 2);
+    const auto k_bias = make_weights(kv_width, 0.03f, 5);
+    const auto v_bias = make_weights(kv_width, 0.02f, 7);
+    const auto q_norm = make_weights(head_dimension, 0.1f, 4);
+    const auto k_norm = make_weights(head_dimension, 0.1f, 8);
+    ynix_ai_engine::CpuKvCache reference(1, 8, query_heads, kv_heads, head_dimension);
+
+    backend->reset_submission_counters();
+    for (std::size_t position = 0; position < 2; ++position) {
+        auto input = make_weights(input_width, 0.5f, position * 13 + 3);
+        auto q = ynix_ai_engine::cpu_matvec(q_tensor, q_weights, input);
+        auto k = ynix_ai_engine::cpu_matvec(k_tensor, k_weights, input);
+        auto v = ynix_ai_engine::cpu_matvec(v_tensor, v_weights, input);
+        for (std::size_t i = 0; i < q.size(); ++i) q[i] += q_bias[i];
+        for (std::size_t i = 0; i < k.size(); ++i) k[i] += k_bias[i];
+        for (std::size_t i = 0; i < v.size(); ++i) v[i] += v_bias[i];
+        for (std::size_t head = 0; head < query_heads; ++head)
+            ynix_ai_engine::cpu_rms_norm(std::span<float>(q).subspan(head * head_dimension, head_dimension),
+                                         q_norm, 1e-6f);
+        ynix_ai_engine::cpu_rms_norm(k, k_norm, 1e-6f);
+        ynix_ai_engine::cpu_rope(q, query_heads, head_dimension, position, 10000.0f);
+        ynix_ai_engine::cpu_rope(k, kv_heads, head_dimension, position, 10000.0f);
+        reference.append(0, position, k, v);
+        std::vector<float> attended(query_width);
+        reference.attend(0, position, q, attended);
+        const auto expected = ynix_ai_engine::cpu_matvec(o_tensor, o_weights, attended);
+
+        const auto actual = backend->try_qkv_attention_output(
+            0, position, 8, query_heads, kv_heads, head_dimension, 1e-6f, 10000.0f,
+            requests, input, q_norm, k_norm, q_bias, k_bias, v_bias, o_tensor, o_weights);
+        require(actual.has_value(), "Vulkan fused QKV-attention did not execute");
+        require(actual->output.size() == output_width && actual->key.size() == kv_width &&
+                actual->value.size() == kv_width, "Vulkan fused QKV-attention returned wrong widths");
+        for (std::size_t i = 0; i < output_width; ++i)
+            near(actual->output[i], expected[i], 3e-4f, "fused QKV-attention differs from CPU reference");
+        for (std::size_t i = 0; i < kv_width; ++i) {
+            near(actual->key[i], k[i], 2e-5f, "fused QKV key transform differs from CPU RoPE/QK norm");
+            near(actual->value[i], v[i], 2e-5f, "fused QKV value bias differs from CPU reference");
+        }
+    }
+    require(backend->queue_submission_count() == 2 && backend->fence_wait_count() == 2,
+            "fused QKV-attention must complete in one queue submission per decode token");
+    require(backend->weight_upload_submission_count() == 1,
+            "fused QKV-attention did not combine cold weight uploads");
+}
+
 void test_vulkan_scalar_weight_types() {
     std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
     try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
@@ -1223,6 +1300,7 @@ int main() {
         test_vulkan_quantized_matvec();
         test_vulkan_batched_weight_uploads();
         test_vulkan_causal_attention_and_output_projection();
+        test_vulkan_fused_qkv_attention();
         test_vulkan_scalar_weight_types();
         test_vulkan_fused_swiglu();
         test_cpu_load_fp16_subnormals();

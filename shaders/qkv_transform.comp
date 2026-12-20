@@ -1,0 +1,89 @@
+#version 450
+
+// Decode-time per-head QK normalization and rotary embedding. The projections
+// are packed as [Q | K | V]; this shader writes [Q | K | V] into head-major
+// contiguous regions suitable for attention and KV-cache copies.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer PackedBuffer { float packed[]; };
+layout(set = 0, binding = 1, std430) readonly buffer AuxiliaryBuffer { float auxiliary[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer OutputBuffer { float transformed[]; };
+layout(push_constant) uniform Parameters {
+    uint query_heads;
+    uint kv_heads;
+    uint head_dimension;
+    uint position;
+    uint use_qk_norm;
+    uint epsilon_bits;
+    uint frequency_base_bits;
+    uint input_width;
+} parameters;
+
+shared float inverse_rms;
+
+void main() {
+    uint kind = gl_WorkGroupID.z;
+    uint head = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint hd = parameters.head_dimension;
+    uint q_width = parameters.query_heads * hd;
+    uint kv_width = parameters.kv_heads * hd;
+    uint packed_base;
+    uint output_base;
+    uint bias_base;
+    uint norm_base;
+    bool normalize = false;
+
+    if (kind == 0u) {
+        if (head >= parameters.query_heads) return;
+        packed_base = head * hd;
+        output_base = packed_base;
+        bias_base = parameters.input_width + 2u * hd + head * hd;
+        norm_base = parameters.input_width;
+        normalize = parameters.use_qk_norm != 0u;
+    } else if (kind == 1u) {
+        if (head >= parameters.kv_heads) return;
+        packed_base = q_width + head * hd;
+        output_base = q_width + head * hd;
+        bias_base = parameters.input_width + 2u * hd + q_width + head * hd;
+        norm_base = parameters.input_width + hd;
+        normalize = parameters.use_qk_norm != 0u;
+    } else {
+        if (head >= parameters.kv_heads) return;
+        packed_base = q_width + kv_width + head * hd;
+        output_base = q_width + kv_width + head * hd;
+        bias_base = parameters.input_width + 2u * hd + q_width + kv_width + head * hd;
+        for (uint i = lane; i < hd; i += 128u)
+            transformed[output_base + i] = packed[packed_base + i] + auxiliary[bias_base + i];
+        return;
+    }
+
+    if (lane == 0u && normalize) {
+        precise float square_sum = 0.0;
+        for (uint i = 0u; i < hd; ++i) {
+            precise float value = packed[packed_base + i] + auxiliary[bias_base + i];
+            square_sum = square_sum + value * value;
+        }
+        float epsilon = uintBitsToFloat(parameters.epsilon_bits);
+        inverse_rms = 1.0 / sqrt(square_sum / float(hd) + epsilon);
+    }
+    barrier();
+
+    uint half_dimension = hd / 2u;
+    if (lane < half_dimension) {
+        uint first_index = lane;
+        uint second_index = lane + half_dimension;
+        float first = packed[packed_base + first_index] + auxiliary[bias_base + first_index];
+        float second = packed[packed_base + second_index] + auxiliary[bias_base + second_index];
+        if (normalize) {
+            first = first * inverse_rms * auxiliary[norm_base + first_index];
+            second = second * inverse_rms * auxiliary[norm_base + second_index];
+        }
+        uint rope_base = parameters.input_width + 2u * hd + q_width + 2u * kv_width;
+        uint cosine_base = rope_base + lane;
+        uint sine_base = rope_base + half_dimension + lane;
+        float cosine = auxiliary[cosine_base];
+        float sine = auxiliary[sine_base];
+        transformed[output_base + first_index] = first * cosine - second * sine;
+        transformed[output_base + second_index] = first * sine + second * cosine;
+    }
+}

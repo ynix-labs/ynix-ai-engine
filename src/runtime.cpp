@@ -568,54 +568,88 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
             continue;
         }
 
-        auto qkv = matvec_batch({prefix + "attn_q.weight", prefix + "attn_k.weight",
-                                 prefix + "attn_v.weight"}, normalized);
-        auto query = std::move(qkv[0]);
-        auto key = std::move(qkv[1]);
-        auto value = std::move(qkv[2]);
-        for (auto* projection : {&query, &key, &value}) {
-            const auto suffix = projection == &query ? "attn_q.bias" : projection == &key ? "attn_k.bias" : "attn_v.bias";
-            const auto bias_name = prefix + suffix;
-            if (has_tensor(bias_name)) {
-                const auto bias = vector(bias_name);
-                if (bias.size() != projection->size()) throw std::runtime_error("bias/projecao com tamanhos diferentes: " + bias_name);
-                for (std::size_t i = 0; i < bias.size(); ++i) (*projection)[i] += bias[i];
+        const auto& output_projection = tensor(prefix + "attn_output.weight");
+        std::optional<std::vector<float>> attention_output;
+        if (vulkan_ && gpu_attention_preferred_) {
+            const std::array<std::string, 3> projection_names{
+                prefix + "attn_q.weight", prefix + "attn_k.weight", prefix + "attn_v.weight"};
+            std::array<VulkanMatVecRequest, 3> requests{};
+            for (std::size_t i = 0; i < requests.size(); ++i) {
+                const auto& item = tensor(projection_names[i]);
+                requests[i] = {&item, model_.tensor_data(item)};
+            }
+            const auto q_norm = config_.architecture == "qwen3" ? vector(prefix + "attn_q_norm.weight")
+                                                                   : std::vector<float>{};
+            const auto k_norm = config_.architecture == "qwen3" ? vector(prefix + "attn_k_norm.weight")
+                                                                   : std::vector<float>{};
+            const auto q_bias = has_tensor(prefix + "attn_q.bias") ? vector(prefix + "attn_q.bias")
+                                                                    : std::vector<float>{};
+            const auto k_bias = has_tensor(prefix + "attn_k.bias") ? vector(prefix + "attn_k.bias")
+                                                                    : std::vector<float>{};
+            const auto v_bias = has_tensor(prefix + "attn_v.bias") ? vector(prefix + "attn_v.bias")
+                                                                    : std::vector<float>{};
+            auto fused = vulkan_->try_qkv_attention_output(
+                layer, position, gpu_attention_context_capacity_, config_.query_heads, config_.kv_heads,
+                config_.head_dimension, config_.rms_norm_epsilon, config_.rope_frequency_base,
+                requests, normalized, q_norm, k_norm, q_bias, k_bias, v_bias,
+                output_projection, model_.tensor_data(output_projection));
+            if (fused) {
+                kv_cache_.append(layer, position, fused->key, fused->value);
+                attention_output = std::move(fused->output);
+                ++gpu_batch_submissions_;
+                ++gpu_attention_batches_;
+                ++gpu_attention_tokens_;
             }
         }
-
-        if (config_.architecture == "qwen3") {
-            const auto q_norm = vector(prefix + "attn_q_norm.weight");
-            const auto k_norm = vector(prefix + "attn_k_norm.weight");
-            for (std::size_t head = 0; head < config_.query_heads; ++head)
-                cpu_rms_norm(std::span<float>(query).subspan(head * config_.head_dimension, config_.head_dimension), q_norm, config_.rms_norm_epsilon);
-            for (std::size_t head = 0; head < config_.kv_heads; ++head)
-                cpu_rms_norm(std::span<float>(key).subspan(head * config_.head_dimension, config_.head_dimension), k_norm, config_.rms_norm_epsilon);
+        if (!attention_output) {
+            auto qkv = matvec_batch({prefix + "attn_q.weight", prefix + "attn_k.weight",
+                                     prefix + "attn_v.weight"}, normalized);
+            auto query = std::move(qkv[0]);
+            auto key = std::move(qkv[1]);
+            auto value = std::move(qkv[2]);
+            for (auto* projection : {&query, &key, &value}) {
+                const auto suffix = projection == &query ? "attn_q.bias" :
+                                    projection == &key ? "attn_k.bias" : "attn_v.bias";
+                const auto bias_name = prefix + suffix;
+                if (has_tensor(bias_name)) {
+                    const auto bias = vector(bias_name);
+                    if (bias.size() != projection->size())
+                        throw std::runtime_error("bias/projecao com tamanhos diferentes: " + bias_name);
+                    for (std::size_t i = 0; i < bias.size(); ++i) (*projection)[i] += bias[i];
+                }
+            }
+            if (config_.architecture == "qwen3") {
+                const auto q_norm = vector(prefix + "attn_q_norm.weight");
+                const auto k_norm = vector(prefix + "attn_k_norm.weight");
+                for (std::size_t head = 0; head < config_.query_heads; ++head)
+                    cpu_rms_norm(std::span<float>(query).subspan(head * config_.head_dimension,
+                                    config_.head_dimension), q_norm, config_.rms_norm_epsilon);
+                for (std::size_t head = 0; head < config_.kv_heads; ++head)
+                    cpu_rms_norm(std::span<float>(key).subspan(head * config_.head_dimension,
+                                    config_.head_dimension), k_norm, config_.rms_norm_epsilon);
+            }
+            cpu_rope(query, config_.query_heads, config_.head_dimension, position, config_.rope_frequency_base);
+            cpu_rope(key, config_.kv_heads, config_.head_dimension, position, config_.rope_frequency_base);
+            kv_cache_.append(layer, position, key, value);
+            if (vulkan_ && gpu_attention_preferred_) {
+                attention_output = vulkan_->try_attention_output_batch(
+                    layer, position, gpu_attention_context_capacity_, 1, config_.query_heads, config_.kv_heads,
+                    config_.head_dimension, query, key, value, output_projection,
+                    model_.tensor_data(output_projection));
+            }
+            if (attention_output) {
+                ++gpu_batch_submissions_;
+                ++gpu_attention_batches_;
+                ++gpu_attention_tokens_;
+            } else {
+                ++cpu_attention_tokens_;
+                std::vector<float> attended(query.size());
+                kv_cache_.attend(layer, position, query, attended);
+                attention_output = matvec(prefix + "attn_output.weight", attended);
+            }
         }
-        cpu_rope(query, config_.query_heads, config_.head_dimension, position, config_.rope_frequency_base);
-        cpu_rope(key, config_.kv_heads, config_.head_dimension, position, config_.rope_frequency_base);
-        kv_cache_.append(layer, position, key, value);
-        const auto& output_projection = tensor(prefix + "attn_output.weight");
-        std::optional<std::vector<float>> fused_attention_output;
-        if (vulkan_ && gpu_attention_preferred_) {
-            fused_attention_output = vulkan_->try_attention_output_batch(
-                layer, position, gpu_attention_context_capacity_, 1, config_.query_heads, config_.kv_heads,
-                config_.head_dimension, query, key, value, output_projection,
-                model_.tensor_data(output_projection));
-        }
-        std::vector<float> attention_output;
-        if (fused_attention_output) {
-            ++gpu_batch_submissions_;
-            ++gpu_attention_batches_;
-            ++gpu_attention_tokens_;
-            attention_output = std::move(*fused_attention_output);
-        } else {
-            ++cpu_attention_tokens_;
-            std::vector<float> attended(query.size());
-            kv_cache_.attend(layer, position, query, attended);
-            attention_output = matvec(prefix + "attn_output.weight", attended);
-        }
-        if (attention_output.size() != residual.size()) throw std::runtime_error("saida de atencao com largura inesperada");
-        for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = residual[i] + attention_output[i];
+        if (attention_output->size() != residual.size()) throw std::runtime_error("saida de atencao com largura inesperada");
+        for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = residual[i] + (*attention_output)[i];
 
         const auto ffn_residual = hidden;
         normalized = hidden;

@@ -315,3 +315,18 @@ O shader de atenção foi ajustado para calcular e guardar cada probabilidade so
 O runtime agora informa ao backend a capacidade necessária para `tokens do prompt + max_tokens`, em vez do contexto máximo do modelo. Buffers K/V são alocados sob demanda por camada; se uma nova geração pedir mais contexto que a anterior, o cache cresce antes do prefill. Crescimento no meio de uma sequência é recusado com fallback CPU para não perder o prefixo existente. O teste Vulkan valida a expansão entre gerações e compara a saída numérica com a atenção CPU.
 
 Na RX 580, uma rodada com prompt `Oi` e limite de 64 tokens terminou por EOS antes do limite em ambos os modelos. O pico device-local medido foi 2.396,4 MiB no Qwen3 (peso residente: 2.375,2 MiB) e 1.843,0 MiB no Qwen2.5 (peso residente: 1.833,9 MiB). O Qwen3 gerou nove IDs e o Qwen2.5, onze; ambos usaram atenção GPU sem tokens de atenção CPU. Em medições anteriores, com o cache reservado para 4.096 posições, os picos foram 3.568,7 MiB e 2.170,6 MiB, respectivamente. A diferença observada foi −32,9% e −15,1%; as execuções tiveram prompts e limites de saída diferentes, então os números indicam a redução de reserva, mas não formam um A/B controlado de latência. A redução de VRAM é coerente com as dimensões GQA de cada modelo.
+
+### QKV e atenção no mesmo submit de decode — 20/12/2026
+
+O decode Qwen2/Qwen3 agora registra as projeções Q/K/V, bias, QK-Norm quando presente, RoPE, cópia K/V para o cache device-local, atenção causal GQA e projeção O no mesmo command buffer Vulkan. As dependências usam barreiras de memória; a única fence desse trecho fica depois da saída O, que ainda é lida pela CPU para residual e MLP. A engine copia K/V já transformados para uma sombra CPU na mesma submissão, permitindo fallback se outra camada não puder continuar na GPU. O prefill mantém o caminho em lote anterior.
+
+O shader novo foi comparado em teste sintético com `cpu_matvec`, `cpu_rms_norm`, `cpu_rope` e `CpuKvCache`, cobrindo dois passos, bias Q/K/V, QK-Norm e atenção causal. Cada passo usou uma submissão e uma espera. Na RX 580, comparei binários Release antes/depois com `Oi`, limite de 64 e um processo por execução:
+
+| Modelo | IDs greedy até EOS | Decode waits antes → depois | Esperas por forward antes → depois | Decode tokens/s antes → depois |
+|---|---|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | iguais, 9 IDs | 981 → 657 | 109 → 73 | 5,07 → 5,38 |
+| Qwen2.5 Coder 3B Q4_K_M | iguais, 11 IDs | 1.199 → 803 | 109 → 73 | 6,86 → 7,02 |
+
+As esperas caíram em 36 por forward, uma a menos por cada uma das 36 camadas; as esperas de prefill ficaram em 255 (Qwen3) e 251 (Qwen2.5). As taxas de decode são amostras únicas e não demonstram ganho estável de velocidade. Permanecem 73 esperas por forward: uma para o bloco atenção+O em cada camada, uma para o MLP fundido em cada camada e uma para logits. Residual, RMSNorm de entrada e saída, MLP final da camada, além de logits, ainda fazem a engine voltar à CPU. O caminho fundido é usado só para decode Qwen2/Qwen3 quando a requisição prevê pelo menos 64 tokens; prefill, Qwen3.5, contexto fora do limite ou recusa por orçamento usam os caminhos já existentes.
+
+Com `--gpu-memory-limit-mib 1`, o Qwen2.5 recusou o cache de pesos Vulkan, usou o caminho CPU e ainda gerou os mesmos onze IDs até EOS (`42719 1953 0 45674 1133 704 86059 277 24709 73158 30`).

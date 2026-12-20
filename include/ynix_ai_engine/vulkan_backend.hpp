@@ -16,6 +16,12 @@ struct VulkanMatVecRequest {
     std::span<const std::byte> weights;
 };
 
+struct VulkanQkvAttentionResult {
+    std::vector<float> output;
+    std::vector<float> key;
+    std::vector<float> value;
+};
+
 class VulkanBackend {
 public:
     // A zero budget selects 75% of currently available device-local budget for cached weights.
@@ -63,6 +69,18 @@ public:
         std::size_t layer, std::size_t position, std::size_t max_context, std::size_t token_count,
         std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
         std::span<const float> queries, std::span<const float> keys, std::span<const float> values,
+        const TensorInfo& output_projection, std::span<const std::byte> output_weights);
+
+    // Decode path: Q/K/V projections, QK normalization, RoPE, KV append,
+    // causal attention and O projection share one command submission.
+    std::optional<VulkanQkvAttentionResult> try_qkv_attention_output(
+        std::size_t layer, std::size_t position, std::size_t max_context,
+        std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
+        float rms_norm_epsilon, float rope_frequency_base,
+        std::span<const VulkanMatVecRequest> qkv_projections,
+        std::span<const float> normalized_input,
+        std::span<const float> q_norm, std::span<const float> k_norm,
+        std::span<const float> q_bias, std::span<const float> k_bias, std::span<const float> v_bias,
         const TensorInfo& output_projection, std::span<const std::byte> output_weights);
 
     // Runs gate/up projections, SwiGLU activation, and down for one or more token rows

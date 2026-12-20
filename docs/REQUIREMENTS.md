@@ -55,7 +55,7 @@ Substitua os dois valores de exemplo por caminhos existentes no seu computador. 
 
 ## Regenerar os shaders Vulkan
 
-O build normal usa o SPIR-V já incluído no código e não exige compilador GLSL. Para alterar os shaders GEMV, SwiGLU ou atenção causal, instale `glslang` e execute o gerador dos três shaders:
+O build normal usa o SPIR-V já incluído no código e não exige compilador GLSL. Para alterar os shaders GEMV, SwiGLU, atenção causal ou transformação QKV, instale `glslang` e execute o gerador dos quatro shaders:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `
