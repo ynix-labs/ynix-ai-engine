@@ -598,7 +598,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
         std::optional<std::vector<float>> fused_attention_output;
         if (vulkan_ && gpu_attention_preferred_) {
             fused_attention_output = vulkan_->try_attention_output_batch(
-                layer, position, config_.context_length, 1, config_.query_heads, config_.kv_heads,
+                layer, position, gpu_attention_context_capacity_, 1, config_.query_heads, config_.kv_heads,
                 config_.head_dimension, query, key, value, output_projection,
                 model_.tensor_data(output_projection));
         }
@@ -720,7 +720,7 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
                 const auto k = std::span<const float>(key).subspan(first * kv_width, count * kv_width);
                 const auto v = std::span<const float>(value).subspan(first * kv_width, count * kv_width);
                 auto output = vulkan_->try_attention_output_batch(
-                    layer, first, config_.context_length, count, config_.query_heads, config_.kv_heads,
+                    layer, first, gpu_attention_context_capacity_, count, config_.query_heads, config_.kv_heads,
                     config_.head_dimension, q, k, v, output_projection, model_.tensor_data(output_projection));
                 if (!output) { fused_attention = false; break; }
                 ++gpu_batch_submissions_;
@@ -833,7 +833,8 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     // The CPU attention path is faster for short interactive contexts. Choose
     // one path for the whole sequence so the device KV mirror never goes stale.
     constexpr std::size_t gpu_attention_min_sequence = 64;
-    gpu_attention_preferred_ = prompt_ids.size() + options.max_tokens >= gpu_attention_min_sequence;
+    gpu_attention_context_capacity_ = prompt_ids.size() + options.max_tokens;
+    gpu_attention_preferred_ = gpu_attention_context_capacity_ >= gpu_attention_min_sequence;
 
     std::mt19937_64 random(options.seed);
     const auto prefill_start = std::chrono::steady_clock::now();

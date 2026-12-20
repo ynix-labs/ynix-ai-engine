@@ -495,6 +495,28 @@ void test_vulkan_causal_attention_and_output_projection() {
             "Vulkan attention and output projection did not stay in one submit per batch");
     require(backend->weight_upload_submission_count() == 1,
             "Vulkan attention output weights were not uploaded with their first projection");
+
+    // A later request may reserve a larger context. The cache is reset between
+    // generations, so it can safely grow before the first token of that request.
+    backend->reset_kv_cache();
+    ynix_ai_engine::CpuKvCache expanded_reference(1, 16, query_heads, kv_heads, head_dimension);
+    std::vector<float> query(query_width), key(kv_width), value(kv_width);
+    for (std::size_t i = 0; i < query.size(); ++i) query[i] = std::sin(static_cast<float>(i) * 0.11f);
+    for (std::size_t i = 0; i < key.size(); ++i) {
+        key[i] = std::cos(static_cast<float>(i) * 0.17f);
+        value[i] = std::sin(static_cast<float>(i) * 0.23f);
+    }
+    expanded_reference.append(0, 0, key, value);
+    const auto expanded = backend->try_attention_output_batch(
+        0, 0, 16, 1, query_heads, kv_heads, head_dimension,
+        query, key, value, projection, weight_bytes);
+    require(expanded.has_value(), "Vulkan KV cache did not grow for a larger request");
+    std::vector<float> expanded_attended(query_width);
+    expanded_reference.attend(0, 0, query, expanded_attended);
+    const auto expanded_expected = ynix_ai_engine::cpu_matvec(projection, weight_bytes, expanded_attended);
+    for (std::size_t i = 0; i < query_width; ++i)
+        near((*expanded)[i], expanded_expected[i], 2e-4f,
+             "grown Vulkan KV cache differs from CPU attention+projection");
 }
 
 void test_vulkan_scalar_weight_types() {

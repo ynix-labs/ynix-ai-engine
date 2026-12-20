@@ -119,6 +119,7 @@ private:
     mutable std::size_t cpu_attention_tokens_{};
     mutable std::size_t gpu_attention_tokens_{};
     bool gpu_attention_preferred_{true};
+    std::size_t gpu_attention_context_capacity_{};
 
     const TensorInfo& tensor(const std::string& name) const;
     bool has_tensor(const std::string& name) const;

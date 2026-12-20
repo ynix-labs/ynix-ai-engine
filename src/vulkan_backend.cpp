@@ -42,6 +42,7 @@ struct VulkanBackend::Impl {
     struct DeviceKvCache {
         Buffer keys;
         Buffer values;
+        std::size_t capacity{};
         std::size_t length{};
         bool disabled{};
     };
@@ -1279,6 +1280,10 @@ struct VulkanBackend::Impl {
             if (device_kv_caches.size() <= layer) device_kv_caches.resize(layer + 1);
             auto& cache = device_kv_caches[layer];
             if (cache.disabled || cache.length != position) return std::nullopt;
+            // Growing a cache mid-sequence would need to preserve its prefix.
+            // The runtime fixes this capacity before prefill; decline unusual
+            // direct calls instead of silently dropping earlier K/V entries.
+            if (cache.capacity < max_context && position != 0) return std::nullopt;
             const auto required_weight_bytes = rows * row_bytes;
             if (!weight_buffers.contains(output_weights.data()) &&
                 (rejected_weights.contains(output_weights.data()) ||
@@ -1289,7 +1294,13 @@ struct VulkanBackend::Impl {
             }
             const auto kv_buffer_bytes = max_context * kv_width * sizeof(float);
             if (kv_buffer_bytes > properties.limits.maxStorageBufferRange) return std::nullopt;
-            if (!cache.keys.handle) {
+            if (cache.capacity < max_context) {
+                // The request already validated prompt + max_tokens against the
+                // model context. Size the device cache for that request instead
+                // of reserving the model's full maximum on every layer.
+                destroy_buffer(cache.keys);
+                destroy_buffer(cache.values);
+                cache.capacity = 0;
                 if (memory_budget_supported) refresh_memory_budget();
                 const auto available = memory_budget_supported ? available_local_memory :
                     (local_memory > current_device_local_bytes ? local_memory - current_device_local_bytes : 0);
@@ -1304,6 +1315,7 @@ struct VulkanBackend::Impl {
                 cache.values = create_buffer(kv_buffer_bytes,
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+                cache.capacity = max_context;
             }
             const auto attention_bytes = query_bytes;
             const auto output_values = rows * token_count;
@@ -1414,6 +1426,7 @@ struct VulkanBackend::Impl {
             if (layer < device_kv_caches.size()) {
                 auto& cache = device_kv_caches[layer];
                 cache.disabled = true;
+                cache.capacity = 0;
                 cache.length = 0;
                 destroy_buffer(cache.keys);
                 destroy_buffer(cache.values);
@@ -1446,7 +1459,10 @@ void VulkanBackend::reset_submission_counters() noexcept {
     impl_->weight_upload_submissions = 0;
 }
 void VulkanBackend::reset_kv_cache() noexcept {
-    for (auto& cache : impl_->device_kv_caches) cache.length = 0;
+    for (auto& cache : impl_->device_kv_caches) {
+        cache.length = 0;
+        cache.disabled = false;
+    }
 }
 
 std::optional<std::vector<float>> VulkanBackend::try_matvec(const TensorInfo& tensor,
