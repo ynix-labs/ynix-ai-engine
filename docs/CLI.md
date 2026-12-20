@@ -57,9 +57,12 @@ O limite se aplica ao cache de pesos Vulkan, não aos buffers temporários. Cons
 $chatml = "<|im_start|>user`nOi<|im_end|>`n<|im_start|>assistant`n"
 $suffix = '506,123'
 & $engine dump-logits-raw $model $chatml $suffix "$env:TEMP\decode.f32" --context 128 --incremental --layer-trace "$env:TEMP\decode.layers"
+& $engine diagnose-first-layer-qkv $model 10767
 ```
 
 `score` aplica o template de conversa do modelo. `score-raw` usa o prompt literal e pode anexar IDs de token sem retokenizá-los. `dump-logits-raw` grava o vetor completo em F32 little-endian; use `-` no lugar do prompt para avaliar somente os IDs informados. `--incremental` avalia o prompt em lote e depois processa cada ID do sufixo no decode token a token. `--layer-trace` exige `--incremental` e grava, após um cabeçalho de três inteiros little-endian (versão, número de layers, hidden size), os hidden states F32 no fim de cada layer para o último ID do sufixo. A captura adiciona memória e cópias; sem essa opção, não ocorre. A [validação numérica](NUMERICAL_VALIDATION.md) documenta os comparadores disponíveis.
+
+`diagnose-first-layer-qkv` compara Q/K/V Vulkan e CPU com a mesma ativação produzida por embedding e RMSNorm CPU para o token informado. Ele ajuda a separar erro de GEMV de divergências posteriores dentro da layer; requer Vulkan ativo.
 
 ## Diagnóstico de GPU
 

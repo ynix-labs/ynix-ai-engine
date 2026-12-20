@@ -54,7 +54,8 @@ void usage() {
               << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids] [--gpu-memory-limit-mib MiB]\n"
               << "  \"Ynix AI Engine\" benchmark <modelo.gguf> <prompt> [max_tokens=32] [runs=3] [--gpu-memory-limit-mib MiB]\n"
               << "  \"Ynix AI Engine\" vulkan-info\n"
-              << "  \"Ynix AI Engine\" diagnostics\n";
+              << "  \"Ynix AI Engine\" diagnostics\n"
+              << "  \"Ynix AI Engine\" diagnose-first-layer-qkv <modelo.gguf> <token_id>\n";
 }
 
 std::size_t gpu_memory_limit_bytes(int argc, char** argv, int first_option) {
@@ -129,6 +130,25 @@ int run(int argc, char** argv) {
             std::cout << "Vulkan compute: " << backend.device_name() << '\n';
         } catch (const std::exception& error) {
             std::cout << "Vulkan compute unavailable: " << error.what() << '\n';
+        }
+        return 0;
+    }
+    if (argc >= 4 && std::string(argv[1]) == "diagnose-first-layer-qkv") {
+        try {
+            const auto parsed_token = std::stoull(argv[3]);
+            if (parsed_token > std::numeric_limits<std::uint32_t>::max())
+                throw std::out_of_range("token_id excede uint32");
+            ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 64};
+            const auto comparisons = runtime.diagnose_first_layer_qkv(static_cast<std::uint32_t>(parsed_token));
+            std::cout << "Comparacao GEMV da layer 0 com a mesma ativacao CPU-RMSNormada; "
+                         "Vulkan F32 contra CPU quantizada\n"
+                      << "Tensor\tValues\tMax absolute error\tRMSE\n" << std::setprecision(9);
+            for (const auto& item : comparisons)
+                std::cout << item.tensor_name << '\t' << item.values << '\t'
+                          << item.max_absolute_error << '\t' << item.rmse << '\n';
+        } catch (const std::exception& error) {
+            std::cerr << "Erro: " << error.what() << '\n';
+            return 1;
         }
         return 0;
     }

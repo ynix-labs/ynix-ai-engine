@@ -1008,6 +1008,50 @@ IncrementalDecodeDiagnostics QwenRuntime::evaluate_incremental_raw_prompt(
     }
 }
 
+std::vector<ProjectionComparison> QwenRuntime::diagnose_first_layer_qkv(std::uint32_t token_id) const {
+    if (config_.architecture == "qwen35")
+        throw std::invalid_argument("diagnostico QKV da camada 0 nao se aplica ao Qwen3.5");
+    if (!vulkan_) throw std::runtime_error("diagnostico QKV exige Vulkan ativo");
+
+    auto normalized = cpu_embedding(tensor("token_embd.weight"),
+                                    model_.tensor_data(tensor("token_embd.weight")), token_id);
+    const auto attention_norm = vector("blk.0.attn_norm.weight");
+    cpu_rms_norm(normalized, attention_norm, config_.rms_norm_epsilon);
+
+    const std::array<std::string, 3> names{
+        "blk.0.attn_q.weight", "blk.0.attn_k.weight", "blk.0.attn_v.weight"};
+    std::array<CpuMatVecRequest, 3> cpu_requests{};
+    std::array<VulkanMatVecRequest, 3> gpu_requests{};
+    for (std::size_t index = 0; index < names.size(); ++index) {
+        const auto& item = tensor(names[index]);
+        const auto weights = model_.tensor_data(item);
+        cpu_requests[index] = {&item, weights};
+        gpu_requests[index] = {&item, weights};
+    }
+    const auto cpu_values = cpu_matvec_batch(cpu_requests, normalized);
+    const auto gpu_values = vulkan_->try_matvec_batch(gpu_requests, normalized);
+    if (!gpu_values || gpu_values->size() != cpu_values.size())
+        throw std::runtime_error("Vulkan nao conseguiu executar GEMV Q/K/V da camada 0");
+
+    std::vector<ProjectionComparison> comparisons;
+    comparisons.reserve(names.size());
+    for (std::size_t index = 0; index < names.size(); ++index) {
+        if ((*gpu_values)[index].size() != cpu_values[index].size())
+            throw std::runtime_error("GPU/CPU retornaram larguras diferentes na projecao " + names[index]);
+        double sum_squared_error = 0.0;
+        double max_absolute_error = 0.0;
+        for (std::size_t value = 0; value < cpu_values[index].size(); ++value) {
+            const double error = std::abs(static_cast<double>((*gpu_values)[index][value]) -
+                                          cpu_values[index][value]);
+            max_absolute_error = std::max(max_absolute_error, error);
+            sum_squared_error += error * error;
+        }
+        comparisons.push_back({names[index], cpu_values[index].size(), max_absolute_error,
+                               std::sqrt(sum_squared_error / cpu_values[index].size())});
+    }
+    return comparisons;
+}
+
 GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
                                        const GenerationOptions& options,
                                        const std::function<void(std::string_view)>& on_token) {

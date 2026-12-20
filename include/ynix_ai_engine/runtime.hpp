@@ -79,6 +79,13 @@ struct IncrementalDecodeDiagnostics {
     std::vector<std::vector<float>> layer_outputs;
 };
 
+struct ProjectionComparison {
+    std::string tensor_name;
+    std::size_t values{};
+    double max_absolute_error{};
+    double rmse{};
+};
+
 std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const GgufInfo& model);
 
 // Batched prompt prefill and incremental decode for Qwen2/Qwen3 GGUF, with CPU fallback.
@@ -98,6 +105,7 @@ public:
                                           std::span<const std::uint32_t> suffix_token_ids = {});
     IncrementalDecodeDiagnostics evaluate_incremental_raw_prompt(
         std::string_view prompt, std::span<const std::uint32_t> suffix_token_ids);
+    std::vector<ProjectionComparison> diagnose_first_layer_qkv(std::uint32_t token_id) const;
     bool vulkan_available() const noexcept { return static_cast<bool>(vulkan_); }
     std::size_t gpu_cached_weight_bytes() const noexcept;
     std::size_t gpu_peak_device_local_allocation_bytes() const noexcept;

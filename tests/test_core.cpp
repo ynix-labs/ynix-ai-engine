@@ -1488,6 +1488,16 @@ void test_tiny_qwen_forward(bool qwen3) {
     const auto diagnostic_reference_logits = runtime.forward_token(2, 2);
     require(diagnostics.logits == diagnostic_reference_logits,
             "incremental decode diagnostics changed the logits for the same token sequence");
+    if (runtime.vulkan_available()) {
+        const auto qkv_comparisons = runtime.diagnose_first_layer_qkv(1);
+        require(qkv_comparisons.size() == 3,
+                "first-layer QKV diagnostic did not compare three projections");
+        for (const auto& comparison : qkv_comparisons) {
+            require(comparison.values > 0 && std::isfinite(comparison.max_absolute_error) &&
+                    std::isfinite(comparison.rmse),
+                    "first-layer QKV diagnostic returned invalid error metrics");
+        }
+    }
 
     constexpr std::size_t chunk_boundary_prompt_tokens = 130;
     std::vector<std::uint32_t> long_suffix(chunk_boundary_prompt_tokens - 1);

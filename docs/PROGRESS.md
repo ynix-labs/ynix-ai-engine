@@ -14,7 +14,7 @@ O indicador visual acompanha o estágio de desenvolvimento; não é um percentua
 |---|---|---|---|
 | **01 · GGUF, memória e tokenizer** | 🟡 **EM ANDAMENTO** | GGUF v2/v3, mapeamento dos pesos e validação estrutural; 69/69 sequências de IDs numa amostra de três tokenizadores. | Cobertura diferencial mais ampla e fechar todos os limites de memória. |
 | **02 · Forward, KV cache e geração** | 🟡 **EM ANDAMENTO** | Qwen3 e Qwen2.5 geram pela CLI; IDs greedy de `Oi` coincidem com a referência até EOS. KV incremental ativo. | Resolver diferenças de distribuição dos logits e ampliar prompts, posições, templates e geração longa. |
-| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | Cadeia de decode completa com uma espera/forward; captura opcional compara o hidden após cada layer. RMSE do trace cresce da layer 0 à 35 nos dois modelos-alvo; Qwen3 4B diverge no 19º ID e Qwen2.5 mantém EOS no prefixo testado. | Localizar a operação divergente dentro da layer 0; cobrir limites de VRAM. |
+| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | Cadeia de decode completa com uma espera/forward; trace opcional por layer e comparação QKV isolam diferenças Q4_K entre CPU Q8_K e Vulkan F32. Cada backend coincidiu com o `llama.cpp` correspondente no prefixo testado; Qwen3 GPU/CPU diferem porque as referências também diferem. | Validar Qwen3 até EOS, sequências longas, contextos e formatos; cobrir limites de VRAM. |
 | **04 · Prefill em lote** | 🟠 **EM VALIDAÇÃO** | Fusão de atenção, projeção O e MLP em blocos Vulkan de até 128 tokens; fixture sintético compara três tokens com CPU numa submissão. Seis rodadas por modelo reduziram 109→73 waits (36 layers) e elevaram prefill entre 2× e 3,1× nos quatro modelos testados. Bloco de 129 tokens passou sem fallback. | Otimizar QKV/QK norm/RoPE e medir contextos 512, 1.024 e próximos de 4.096 tokens. |
 | **05 · Testes, referência e documentação** | 🟡 **EM ANDAMENTO** | Build Release e suíte automatizada passaram; comparadores CPU/GPU e scripts diferenciais estão disponíveis. | Localizar divergências por camada, aumentar cobertura de formatos e publicar medições reproduzíveis. |
 | **06 · API e release v1.0** | ⚪ **PENDENTE** | CLI, servidor HTTP e SSE já existem. | Fechar todos os critérios do roadmap e validar instalação, API, streaming e build reproduzível. |
@@ -42,7 +42,7 @@ O cálculo da barra é `(109 − 1) ÷ (109 − 1)`. Isso **não** representa a 
 
 ## 🧭 Próximos marcos
 
-1. Isolar as operações da primeira layer: o trace incremental já localiza nela a diferença GPU/CPU que depois cresce em profundidade. Depois, otimizar GEMV QKV e mover Q/K norm/RoPE para Vulkan; no prefill de 63/84 tokens, a fusão do FFN reduziu waits de 109 para 73 nos modelos de 36 layers.
+1. Validar geração Qwen3 até EOS por backend e comparar Q/K norm/RoPE, atenção e projeções com a referência. O GEMV Q4_K já explica parte da diferença observada: CPU usa Q8_K nas ativações e Vulkan usa F32; no prefill de 63/84 tokens, a fusão do FFN reduziu waits de 109 para 73 nos modelos de 36 layers.
 2. Remover a cópia sombra do KV para a CPU sem perder o fallback híbrido.
 3. Levar embedding e RMSNorm de entrada da atenção para a GPU.
 4. Otimizar o tile 2D experimental do GEMM Q4_K/Q6_K; tile de 2/4 linhas já existe, mas não superou de forma consistente o tile 1.
