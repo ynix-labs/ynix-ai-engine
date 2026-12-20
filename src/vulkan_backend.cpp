@@ -117,6 +117,7 @@ struct VulkanBackend::Impl {
     Buffer output;
     Buffer pair_output;
     Buffer logits_output;
+    Buffer layer_trace;
     Buffer temporary;
     Buffer qkv_workspace;
     Buffer hidden_pair;
@@ -481,6 +482,7 @@ struct VulkanBackend::Impl {
         destroy_buffer(output);
         destroy_buffer(pair_output);
         destroy_buffer(logits_output);
+        destroy_buffer(layer_trace);
         destroy_buffer(temporary);
         destroy_buffer(qkv_workspace);
         destroy_buffer(hidden_pair);
@@ -2417,7 +2419,7 @@ struct VulkanBackend::Impl {
         std::span<const float> first_residual,
         std::span<const VulkanDecodeLayerRequest> layers,
         bool calculate_logits, std::span<const float> output_norm,
-        const VulkanMatVecRequest* logits_projection) {
+        const VulkanMatVecRequest* logits_projection, bool capture_layer_outputs) {
         if (layers.size() < 2 || layers.size() > 40 || query_heads == 0 || kv_heads == 0 ||
             query_heads % kv_heads != 0 || head_dimension == 0 || head_dimension > 128 ||
             head_dimension % 2 != 0 || max_context == 0 || max_context > 4096 ||
@@ -2671,6 +2673,9 @@ struct VulkanBackend::Impl {
             const auto cache_bytes = max_context * prepared[0].kv_bytes;
             const auto final_bytes = hidden_bytes + 2 * prepared[0].kv_bytes;
             if (final_bytes > max_range) return std::nullopt;
+            if (capture_layer_outputs && hidden_bytes > std::numeric_limits<std::size_t>::max() / hidden_layer_count)
+                return std::nullopt;
+            const auto layer_trace_bytes = capture_layer_outputs ? hidden_bytes * hidden_layer_count : 0;
             for (const auto& item : prepared)
                 if (item.kv_bytes != prepared[0].kv_bytes ||
                     item.auxiliary_size != prepared[0].auxiliary_size) return std::nullopt;
@@ -2720,6 +2725,7 @@ struct VulkanBackend::Impl {
             ensure_host_buffer(output, final_bytes);
             ensure_host_buffer(pair_output, chain_result_bytes);
             if (calculate_logits) ensure_host_buffer(logits_output, logits_bytes);
+            if (capture_layer_outputs) ensure_host_buffer(layer_trace, layer_trace_bytes);
             ensure_device_buffer(qkv_workspace,
                 std::max(prepared[0].qkv_bytes, 2 * hidden_bytes));
             ensure_device_buffer(temporary,
@@ -3106,7 +3112,21 @@ struct VulkanBackend::Impl {
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &initial_norm_barrier,
                                  0, nullptr, 0, nullptr);
 
+            auto capture_layer_output = [&](std::size_t slot) {
+                if (!capture_layer_outputs) return;
+                VkMemoryBarrier trace_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                trace_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                trace_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &trace_barrier,
+                                     0, nullptr, 0, nullptr);
+                const auto source = slot + 1 == hidden_layer_count ? output.handle : hidden_pair.handle;
+                const VkBufferCopy copy{0, static_cast<VkDeviceSize>(slot * hidden_bytes), hidden_bytes};
+                vkCmdCopyBuffer(command_buffer, source, layer_trace.handle, 1, &copy);
+            };
+
             record_layer(0);
+            capture_layer_output(0);
             for (std::size_t slot = 1; slot < hidden_layer_count; ++slot) {
                 VkMemoryBarrier hidden_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
                 hidden_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -3115,6 +3135,7 @@ struct VulkanBackend::Impl {
                                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &hidden_barrier,
                                      0, nullptr, 0, nullptr);
                 record_layer(slot);
+                capture_layer_output(slot);
             }
 
             if (calculate_logits) {
@@ -3161,21 +3182,23 @@ struct VulkanBackend::Impl {
                 }
             }
 
-            std::array<VkBufferMemoryBarrier, 3> result_barriers{};
-            std::array<VkBuffer, 3> result_buffers{output.handle, pair_output.handle, logits_output.handle};
-            std::array<VkDeviceSize, 3> result_sizes{final_bytes, chain_result_bytes, logits_bytes};
-            const auto result_count = calculate_logits ? std::size_t{3} : std::size_t{2};
-            for (std::uint32_t index = 0; index < result_barriers.size(); ++index) {
-                if (index >= result_count) break;
-                result_barriers[index].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-                result_barriers[index].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-                result_barriers[index].dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-                result_barriers[index].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                result_barriers[index].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                result_barriers[index].buffer = result_buffers[index];
-                result_barriers[index].offset = 0;
-                result_barriers[index].size = result_sizes[index];
-            }
+            std::array<VkBufferMemoryBarrier, 4> result_barriers{};
+            std::size_t result_count = 0;
+            auto add_result_barrier = [&](VkBuffer buffer, VkDeviceSize size) {
+                auto& barrier = result_barriers[result_count++];
+                barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.buffer = buffer;
+                barrier.offset = 0;
+                barrier.size = size;
+            };
+            add_result_barrier(output.handle, final_bytes);
+            add_result_barrier(pair_output.handle, chain_result_bytes);
+            if (calculate_logits) add_result_barrier(logits_output.handle, logits_bytes);
+            if (capture_layer_outputs) add_result_barrier(layer_trace.handle, layer_trace_bytes);
             vkCmdPipelineBarrier(command_buffer,
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr,
@@ -3196,6 +3219,14 @@ struct VulkanBackend::Impl {
                 result.keys[slot].assign(layer_values, layer_values + prepared[slot].kv_width);
                 result.values[slot].assign(layer_values + prepared[slot].kv_width,
                                            layer_values + 2 * prepared[slot].kv_width);
+            }
+            if (capture_layer_outputs) {
+                const auto* trace_values = static_cast<const float*>(layer_trace.mapped);
+                result.layer_outputs.resize(hidden_layer_count);
+                for (std::size_t slot = 0; slot < hidden_layer_count; ++slot) {
+                    const auto* begin = trace_values + slot * hidden_width;
+                    result.layer_outputs[slot].assign(begin, begin + hidden_width);
+                }
             }
             if (calculate_logits) {
                 const auto* logits_values = static_cast<const float*>(logits_output.mapped);
@@ -3301,10 +3332,10 @@ std::optional<VulkanDecodeChainResult> VulkanBackend::try_qwen_decode_chain(
     std::span<const float> first_residual,
     std::span<const VulkanDecodeLayerRequest> layers,
     bool calculate_logits, std::span<const float> output_norm,
-    const VulkanMatVecRequest* logits_projection) {
+    const VulkanMatVecRequest* logits_projection, bool capture_layer_outputs) {
     return impl_->qwen_decode_chain(position, max_context, query_heads, kv_heads, head_dimension,
         rms_norm_epsilon, rope_frequency_base, first_residual, layers,
-        calculate_logits, output_norm, logits_projection);
+        calculate_logits, output_norm, logits_projection, capture_layer_outputs);
 }
 
 std::optional<std::vector<float>> VulkanBackend::try_swiglu_down(

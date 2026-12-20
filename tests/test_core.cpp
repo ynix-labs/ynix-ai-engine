@@ -1473,6 +1473,21 @@ void test_tiny_qwen_forward(bool qwen3) {
     const auto incremental_logits = runtime.forward_token(1, 1);
     require(sequence_logits == incremental_logits,
             "raw prompt with token-ID suffix differs from incremental forward");
+    const std::array<std::uint32_t, 2> diagnostic_suffix{1, 2};
+    const auto diagnostics = runtime.evaluate_incremental_raw_prompt("a", diagnostic_suffix);
+    require(diagnostics.logits.size() == 4,
+            "incremental decode diagnostics returned the wrong logits width");
+    require(diagnostics.layer_outputs.size() == runtime.config().layer_count,
+            "incremental decode diagnostics did not capture every layer");
+    for (const auto& layer_output : diagnostics.layer_outputs)
+        require(layer_output.size() == runtime.config().hidden_size,
+                "incremental decode diagnostics returned a malformed layer activation");
+    runtime.reset();
+    runtime.forward_token(0, 0);
+    runtime.forward_token(1, 1, false);
+    const auto diagnostic_reference_logits = runtime.forward_token(2, 2);
+    require(diagnostics.logits == diagnostic_reference_logits,
+            "incremental decode diagnostics changed the logits for the same token sequence");
 
     constexpr std::size_t chunk_boundary_prompt_tokens = 130;
     std::vector<std::uint32_t> long_suffix(chunk_boundary_prompt_tokens - 1);

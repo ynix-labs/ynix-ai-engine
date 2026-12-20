@@ -191,7 +191,7 @@ A igualdade dos IDs gerados em um prompt curto não aprova o forward completo ne
 ## Próximas verificações
 
 1. Repetir a distribuição FP32 completa em várias posições e prompts dos dois modelos-alvo, incluindo geração de terminadores e prompts longos.
-2. Registrar estados intermediários por camada para localizar a primeira divergência e estabelecer tolerâncias numéricas reproduzíveis.
+2. Capturar o último hidden state após cada layer com `dump-logits-raw --incremental --layer-trace` e `scripts/compare_gpu_cpu_logits.ps1 -Incremental -LayerTrace`. A captura localizou diferença já na layer 0 nos dois modelos-alvo; o próximo passo é separar RMSNorm, QKV/MLP quantizados e atenção dentro dessa primeira layer.
 3. Comparar as mesmas sequências nos caminhos CPU e Vulkan, registrando a memória e o backend efetivamente usados.
 4. Só depois de fechar o core Qwen, iniciar a arquitetura `llama` da etapa pós-v1.0.
 

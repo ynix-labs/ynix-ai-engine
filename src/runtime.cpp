@@ -534,6 +534,7 @@ std::vector<float> QwenRuntime::forward_qwen35_attention(std::size_t layer, std:
 std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_t position,
                                                bool calculate_logits) {
     if (position >= config_.context_length) throw std::out_of_range("posicao excede contexto configurado");
+    if (capture_decode_layer_outputs_ && calculate_logits) decode_layer_outputs_.clear();
     auto hidden = cpu_embedding(tensor("token_embd.weight"),
                                 model_.tensor_data(tensor("token_embd.weight")), token_id);
     for (std::size_t layer = 0; layer < config_.layer_count;) {
@@ -595,7 +596,8 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
                     position, gpu_attention_context_capacity_, config_.query_heads, config_.kv_heads,
                     config_.head_dimension, config_.rms_norm_epsilon, config_.rope_frequency_base,
                     first_residual, std::span<const VulkanDecodeLayerRequest>(requests).first(chain_size),
-                    calculate_logits, output_norm, calculate_logits ? &logits_projection : nullptr)) {
+                    calculate_logits, output_norm, calculate_logits ? &logits_projection : nullptr,
+                    capture_decode_layer_outputs_ && calculate_logits)) {
                 for (std::size_t slot = 0; slot < chain_size; ++slot)
                     kv_cache_.append(layer + slot, position, result->keys[slot], result->values[slot]);
                 ++gpu_batch_submissions_;
@@ -603,7 +605,10 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
                 gpu_attention_batches_ += chain_size;
                 gpu_attention_tokens_ += chain_size;
                 layer += chain_size;
-                if (calculate_logits) return std::move(result->logits);
+                if (calculate_logits) {
+                    if (capture_decode_layer_outputs_) decode_layer_outputs_ = std::move(result->layer_outputs);
+                    return std::move(result->logits);
+                }
                 hidden = std::move(result->output);
                 continue;
             }
@@ -636,6 +641,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
             auto down = matvec(prefix + "ffn_down.weight", gate);
             if (down.size() != ffn_residual.size()) throw std::runtime_error("saida MLP com largura inesperada");
             for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = ffn_residual[i] + down[i];
+            if (capture_decode_layer_outputs_ && calculate_logits) decode_layer_outputs_.push_back(hidden);
             ++layer;
             continue;
         }
@@ -681,6 +687,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
                 ++gpu_attention_batches_;
                 ++gpu_attention_tokens_;
                 ++gpu_fused_mlp_submissions_;
+                if (capture_decode_layer_outputs_ && calculate_logits) decode_layer_outputs_.push_back(hidden);
                 ++layer;
                 continue;
             }
@@ -742,6 +749,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
         auto down = matvec_swiglu_down(prefix, normalized);
         if (down.size() != ffn_residual.size()) throw std::runtime_error("saida MLP com largura inesperada");
         for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = ffn_residual[i] + down[i];
+        if (capture_decode_layer_outputs_ && calculate_logits) decode_layer_outputs_.push_back(hidden);
         ++layer;
     }
 
@@ -973,6 +981,33 @@ std::vector<float> QwenRuntime::evaluate_raw_prompt(std::string_view prompt,
     return forward_prompt_tokens(prompt_ids);
 }
 
+IncrementalDecodeDiagnostics QwenRuntime::evaluate_incremental_raw_prompt(
+    std::string_view prompt, std::span<const std::uint32_t> suffix_token_ids) {
+    if (suffix_token_ids.empty())
+        throw std::invalid_argument("diagnostico incremental exige ao menos um token de sufixo");
+    reset();
+    decode_layer_outputs_.clear();
+    auto prompt_ids = tokenizer_.encode(prompt);
+    if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
+    if (prompt_ids.size() > config_.context_length ||
+        suffix_token_ids.size() > config_.context_length - prompt_ids.size())
+        throw std::out_of_range("prompt e sufixo excedem contexto configurado");
+
+    capture_decode_layer_outputs_ = true;
+    try {
+        auto logits = forward_prompt_tokens(prompt_ids);
+        for (std::size_t index = 0; index < suffix_token_ids.size(); ++index)
+            logits = forward_token(suffix_token_ids[index], prompt_ids.size() + index,
+                                   index + 1 == suffix_token_ids.size());
+        capture_decode_layer_outputs_ = false;
+        return {std::move(logits), std::move(decode_layer_outputs_)};
+    } catch (...) {
+        capture_decode_layer_outputs_ = false;
+        decode_layer_outputs_.clear();
+        throw;
+    }
+}
+
 GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
                                        const GenerationOptions& options,
                                        const std::function<void(std::string_view)>& on_token) {
@@ -1062,6 +1097,7 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
 void QwenRuntime::reset() {
     kv_cache_.clear();
     if (vulkan_) vulkan_->reset_kv_cache();
+    decode_layer_outputs_.clear();
     for (auto& state : recurrent_states_) {
         std::fill(state.convolution.begin(), state.convolution.end(), 0.0f);
         std::fill(state.delta_state.begin(), state.delta_state.end(), 0.0f);

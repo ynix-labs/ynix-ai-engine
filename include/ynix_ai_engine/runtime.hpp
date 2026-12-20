@@ -74,6 +74,11 @@ struct GenerationResult {
     std::size_t decode_forward_tokens{};
 };
 
+struct IncrementalDecodeDiagnostics {
+    std::vector<float> logits;
+    std::vector<std::vector<float>> layer_outputs;
+};
+
 std::string format_chat_prompt(const std::vector<ChatMessage>& messages, const GgufInfo& model);
 
 // Batched prompt prefill and incremental decode for Qwen2/Qwen3 GGUF, with CPU fallback.
@@ -91,6 +96,8 @@ public:
     std::vector<float> evaluate_prompt(const std::vector<ChatMessage>& messages);
     std::vector<float> evaluate_raw_prompt(std::string_view prompt,
                                           std::span<const std::uint32_t> suffix_token_ids = {});
+    IncrementalDecodeDiagnostics evaluate_incremental_raw_prompt(
+        std::string_view prompt, std::span<const std::uint32_t> suffix_token_ids);
     bool vulkan_available() const noexcept { return static_cast<bool>(vulkan_); }
     std::size_t gpu_cached_weight_bytes() const noexcept;
     std::size_t gpu_peak_device_local_allocation_bytes() const noexcept;
@@ -120,6 +127,8 @@ private:
     mutable std::size_t gpu_attention_tokens_{};
     bool gpu_attention_preferred_{true};
     std::size_t gpu_attention_context_capacity_{};
+    bool capture_decode_layer_outputs_{};
+    std::vector<std::vector<float>> decode_layer_outputs_;
 
     const TensorInfo& tensor(const std::string& name) const;
     bool has_tensor(const std::string& name) const;

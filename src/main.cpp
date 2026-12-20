@@ -7,6 +7,7 @@
 #include "ynix_ai_engine/cpu.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -49,7 +50,7 @@ void usage() {
               << "  \"Ynix AI Engine\" decode <modelo.gguf> <ids_csv>\n"
               << "  \"Ynix AI Engine\" score <modelo.gguf> <prompt> [top_k]\n"
               << "  \"Ynix AI Engine\" score-raw <modelo.gguf> <prompt_chatml> [top_k] [suffix_token_ids_csv]\n"
-              << "  \"Ynix AI Engine\" dump-logits-raw <modelo.gguf> <prompt|-> <suffix_token_ids_csv> <saida.f32> [--context N]\n"
+              << "  \"Ynix AI Engine\" dump-logits-raw <modelo.gguf> <prompt|-> <suffix_token_ids_csv> <saida.f32> [--context N] [--incremental] [--layer-trace arquivo]\n"
               << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids] [--gpu-memory-limit-mib MiB]\n"
               << "  \"Ynix AI Engine\" benchmark <modelo.gguf> <prompt> [max_tokens=32] [runs=3] [--gpu-memory-limit-mib MiB]\n"
               << "  \"Ynix AI Engine\" vulkan-info\n"
@@ -193,23 +194,57 @@ int run(int argc, char** argv) {
                 throw std::runtime_error("dump-logits-raw requer float IEEE-754");
             const auto suffix_ids = parse_token_ids(argv[4]);
             std::size_t context = 4096;
+            std::optional<std::filesystem::path> layer_trace_path;
+            const bool incremental = has_option(argc, argv, "--incremental");
             for (int i = 6; i < argc; ++i) {
                 if (std::string_view(argv[i]) == "--context") {
                     if (i + 1 >= argc) throw std::invalid_argument("--context exige um valor");
                     context = std::stoull(argv[++i]);
                     if (context == 0) throw std::invalid_argument("--context deve ser maior que zero");
+                } else if (std::string_view(argv[i]) == "--layer-trace") {
+                    if (i + 1 >= argc) throw std::invalid_argument("--layer-trace exige um caminho");
+                    layer_trace_path = utf8_path(argv[++i]);
                 }
             }
             const auto budget = gpu_memory_limit_bytes(argc, argv, 6);
             ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), context, budget};
             const std::string_view prompt = std::string_view(argv[3]) == "-" ? std::string_view{} : argv[3];
-            const auto logits = runtime.evaluate_raw_prompt(prompt, suffix_ids);
+            std::vector<float> logits;
+            std::vector<std::vector<float>> layer_outputs;
+            if (incremental) {
+                auto diagnostic = runtime.evaluate_incremental_raw_prompt(prompt, suffix_ids);
+                logits = std::move(diagnostic.logits);
+                layer_outputs = std::move(diagnostic.layer_outputs);
+            } else {
+                if (layer_trace_path)
+                    throw std::invalid_argument("--layer-trace exige a opcao --incremental");
+                logits = runtime.evaluate_raw_prompt(prompt, suffix_ids);
+            }
             std::ofstream output(utf8_path(argv[5]), std::ios::binary | std::ios::trunc);
             if (!output) throw std::runtime_error("nao foi possivel criar arquivo de logits");
             output.write(reinterpret_cast<const char*>(logits.data()),
                          static_cast<std::streamsize>(logits.size() * sizeof(float)));
             if (!output) throw std::runtime_error("falha ao gravar arquivo de logits");
             std::cout << "Logits F32 little-endian gravados: " << logits.size() << '\n';
+            if (layer_trace_path) {
+                if (layer_outputs.size() != runtime.config().layer_count)
+                    throw std::runtime_error("captura de camadas incompleta no backend");
+                std::ofstream trace(*layer_trace_path, std::ios::binary | std::ios::trunc);
+                if (!trace) throw std::runtime_error("nao foi possivel criar arquivo de trace");
+                const std::array<std::uint32_t, 3> header{
+                    1u, static_cast<std::uint32_t>(layer_outputs.size()),
+                    static_cast<std::uint32_t>(runtime.config().hidden_size)};
+                trace.write(reinterpret_cast<const char*>(header.data()),
+                            static_cast<std::streamsize>(header.size() * sizeof(std::uint32_t)));
+                for (const auto& values : layer_outputs) {
+                    if (values.size() != runtime.config().hidden_size)
+                        throw std::runtime_error("largura de camada incorreta no trace");
+                    trace.write(reinterpret_cast<const char*>(values.data()),
+                                static_cast<std::streamsize>(values.size() * sizeof(float)));
+                }
+                if (!trace) throw std::runtime_error("falha ao gravar trace de camadas");
+                std::cout << "Ativacoes F32 por camada gravadas: " << layer_outputs.size() << '\n';
+            }
         } catch (const std::exception& error) {
             std::cerr << "Erro: " << error.what() << '\n';
             return 1;

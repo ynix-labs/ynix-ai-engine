@@ -50,6 +50,7 @@ struct VulkanDecodeChainResult {
     std::vector<float> logits;
     std::vector<std::vector<float>> keys;
     std::vector<std::vector<float>> values;
+    std::vector<std::vector<float>> layer_outputs;
 };
 
 class VulkanBackend {
@@ -126,7 +127,8 @@ public:
         std::span<const VulkanDecodeLayerRequest> layers,
         bool calculate_logits = false,
         std::span<const float> output_norm = {},
-        const VulkanMatVecRequest* logits_projection = nullptr);
+        const VulkanMatVecRequest* logits_projection = nullptr,
+        bool capture_layer_outputs = false);
 
     // Runs gate/up projections, SwiGLU activation, and down for one or more token rows
     // in a single queue submission.
