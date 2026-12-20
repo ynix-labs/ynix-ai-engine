@@ -414,17 +414,17 @@ Os oito IDs greedy do Qwen3 no prompt longo coincidiram token a token entre Vulk
 
 A normalização do primeiro hidden state de cada par passou para o mesmo command buffer Vulkan. O caller envia o residual sem normalizar; o shader aplica RMSNorm e entrega a ativação diretamente à primeira projeção QKV. O fixture sintético valida essa operação junto com as duas camadas, saída e K/V; a suíte também passou com ICD indisponível. No prompt longo, os IDs greedy de Qwen3 e Qwen2.5 coincidiram entre GPU e CPU depois da mudança. Cinco amostras aquecidas mediram medianas de 5,72 tok/s (5,33–5,73) para Qwen3 e 6,83 tok/s (6,68–6,86) para Qwen2.5. A taxa não demonstra aceleração em relação ao par anterior; os resultados tiveram carga concorrente. O avanço remove uma normalização CPU por par e prepara a execução inteiramente GPU, mas ainda é necessário medir sem concorrência e confirmar que o custo do dispatch foi compensado no caminho completo.
 
-### Cadeia residente de até oito camadas — 20/12/2026
+### Cadeia residente de profundidade completa — 20/12/2026
 
-O comando Vulkan agora registra grupos de duas a oito camadas consecutivas. Cada layer usa descritores próprios; o hidden state circula em buffers Vulkan até o último layer, e a RMSNorm inicial do grupo também roda no shader. O fixture sintético executa oito layers, compara hidden final e K/V por layer com CPU e confirma uma submissão e uma fence. Build Release e `ctest` passaram com Vulkan e ICD inválido.
+O comando Vulkan agora registra a profundidade completa dos modelos Qwen (até 40 layers) em uma submissão. Cada layer usa descritores próprios; o hidden state circula em buffers Vulkan até o último layer, e a RMSNorm inicial também roda no shader. O fixture sintético executa 36 layers, compara hidden final e K/V de todos os layers com CPU e confirma uma submissão e uma fence. Build Release e `ctest` passaram com Vulkan e ICD inválido.
 
 Com o mesmo prompt longo de 55 repetições de `teste` e oito tokens, as sequências greedy dos Qwen3 0.6B, 1.7B e 4B e Qwen2.5 Coder 3B coincidiram entre Vulkan e CPU. Em cinco rodadas aquecidas, os resultados foram:
 
 | Modelo | Prefill, mediana (faixa) | Decode, mediana (faixa) | Esperas por forward |
 |---|---:|---:|---:|
-| Qwen3 0.6B Q4_K_M | 63,66 (63,23–64,58) tok/s | 25,40 (24,89–25,92) tok/s | 5 |
-| Qwen3 1.7B Q4_K_M | 20,01 (19,73–20,15) tok/s | 12,30 (11,91–12,33) tok/s | 5 |
-| Huihui Qwen3 4B Q4_K_M | 7,86 (7,75–7,98) tok/s | 5,63 (5,57–5,71) tok/s | 6 |
-| Qwen2.5 Coder 3B Q4_K_M | 9,13 (9,10–9,20) tok/s | 7,25 (7,12–7,35) tok/s | 6 |
+| Qwen3 0.6B Q4_K_M | 67,52 (65,98–68,00) tok/s | 26,40 (25,28–27,33) tok/s | 2 |
+| Qwen3 1.7B Q4_K_M | 19,81 (19,73–20,14) tok/s | 12,20 (12,06–12,48) tok/s | 2 |
+| Huihui Qwen3 4B Q4_K_M | 7,85 (7,82–7,93) tok/s | 5,62 (5,56–5,70) tok/s | 2 |
+| Qwen2.5 Coder 3B Q4_K_M | 9,18 (9,14–9,20) tok/s | 7,33 (7,26–7,42) tok/s | 2 |
 
-As esperas caíram de 37 para cinco ou seis por forward, conforme o número de layers (28 ou 36). Estas taxas foram medidas com carga concorrente, portanto não estabelecem aceleração comparativa. Permanecem as fences entre grupos, a cópia de cada K/V para a sombra CPU e o retorno do hidden após cada grupo. O próximo alvo é uma cadeia completa por forward; também faltam medições sem concorrência e comparação `llama.cpp` sob entrada, contexto e protocolo iguais.
+As esperas caíram de 37 para duas por forward em todos os quatro modelos. Uma fence conclui a cadeia de layers e copia a sombra K/V; outra calcula logits após o hidden final voltar ao host. Estas taxas foram medidas com carga concorrente, portanto não estabelecem aceleração comparativa. O próximo alvo é fundir RMSNorm final e projeção do vocabulário na submissão de layers; também faltam medições sem concorrência e comparação `llama.cpp` sob entrada, contexto e protocolo iguais.

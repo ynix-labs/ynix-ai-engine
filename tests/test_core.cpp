@@ -682,8 +682,8 @@ void test_vulkan_qwen_decode_chain() {
         std::memcpy(bytes.data(), values.data(), bytes.size());
         return bytes;
     };
-    std::array<Layer, 8> layers;
-    std::array<ynix_ai_engine::VulkanDecodeLayerRequest, 8> requests{};
+    std::array<Layer, 36> layers;
+    std::array<ynix_ai_engine::VulkanDecodeLayerRequest, 36> requests{};
     for (std::size_t index = 0; index < layers.size(); ++index) {
         auto& layer = layers[index];
         const auto prefix = "pair" + std::to_string(index) + ".";
@@ -718,17 +718,12 @@ void test_vulkan_qwen_decode_chain() {
     const auto first_residual = expected_hidden;
     auto first_normalized = expected_hidden;
     ynix_ai_engine::cpu_rms_norm(first_normalized, layers[0].attention_norm, 1e-6f);
-    std::array<ynix_ai_engine::CpuKvCache, 8> references{
-        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
-        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
-        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
-        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
-        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
-        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
-        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
-        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim)};
-    std::array<std::vector<float>, 8> expected_keys;
-    std::array<std::vector<float>, 8> expected_values;
+    std::vector<ynix_ai_engine::CpuKvCache> references;
+    references.reserve(layers.size());
+    for (std::size_t layer = 0; layer < layers.size(); ++layer)
+        references.emplace_back(1, 8, query_heads, kv_heads, head_dim);
+    std::array<std::vector<float>, 36> expected_keys;
+    std::array<std::vector<float>, 36> expected_values;
     for (std::size_t index = 0; index < layers.size(); ++index) {
         const auto& layer = layers[index];
         auto normalized = index == 0 ? first_normalized : expected_hidden;
