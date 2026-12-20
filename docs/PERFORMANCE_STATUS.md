@@ -367,3 +367,37 @@ Os fixtures Vulkan passaram para tiles de 1, 2 e 4 linhas; a matriz sintética a
 | Qwen3 1.7B | 19,29 tokens/s (média de 2 processos) | 19,52 (+1,2%) | 18,94 |
 
 No prompt dobrado para 512 repetições, tile 2 ficou praticamente igual no 0.6B (54,31 vs. 54,22 tokens/s) e cerca de 1% mais lento no 1.7B (18,48 vs. 18,66). Os resultados não justificam mudar o padrão de uma linha: a pequena vantagem nos prompts menores desapareceu no contexto mais longo, e tile 4 regrediu. Os IDs não mudaram, mas ainda é preciso testar contextos próximos de 4.096 tokens e reduzir o uso de registradores/compartilhada para obter um ganho estável. O recurso fica disponível como opção experimental; não há alegação de aceleração confirmada.
+
+### Linha de base no build atualizado — Qwen3 0.6B — 20/12/2026
+
+Depois de atualizar o cache CMake para o caminho atual do repositório, recompilei em Release com MinGW 16.2.0, Vulkan na RX 580 e tiles 8×1. O comando `benchmark` executou três rodadas aquecidas com `Oi` e limite de oito tokens; a primeira rodada ficou separada:
+
+| Rodada | Prefill | Decode | Esperas Vulkan no prefill | Esperas Vulkan no decode |
+|---|---:|---:|---:|---:|
+| 1, aquecimento | 12,57 tokens/s | 24,14 tokens/s | 93 | 595 |
+| 2 | 56,46 tokens/s | 26,54 tokens/s | 85 | 595 |
+| 3 | 56,03 tokens/s | 25,70 tokens/s | 85 | 595 |
+| Média aquecida | **56,25 tokens/s** | **26,12 tokens/s** | **85** | **595** |
+
+Os oito IDs greedy se repetiram nas três rodadas, sem fallback de matvec para CPU. O decode contabilizou sete forwards de token, portanto as 595 esperas equivalem a 85 por forward nesta carga. Isso é mais que uma espera por camada; o caminho de submissão precisa ser analisado para localizar esse custo antes de priorizar mudanças. Esta é uma linha de base local, não uma comparação equivalente com `llama.cpp`; prompt curto e modelo 0.6B também não representam o Qwen3-4B ou outras arquiteturas. A comparação justa para a meta global está pendente.
+
+Na mesma build e com o mesmo prompt/limite, medi também os dois modelos-alvo. Cada linha mostra a média das rodadas 2 e 3; ambos repetiram os oito IDs greedy e não registraram fallback de matvec CPU:
+
+| Modelo | Prefill | Decode | Esperas Vulkan no prefill | Esperas Vulkan no decode | Working set máximo |
+|---|---:|---:|---:|---:|---:|
+| Qwen3 0.6B Q4_K_M | 56,25 tokens/s | 26,12 tokens/s | 85 | 595 | 465,1 MiB |
+| Huihui Qwen3 4B Q4_K_M | 8,01 tokens/s | 6,26 tokens/s | 109 | 763 | 2.469,6 MiB |
+| Qwen2.5 Coder 3B Q4_K_M | 9,63 tokens/s | 7,93 tokens/s | 109 | 763 | 1.926,9 MiB |
+
+No prompt `Oi`, a política atual mantém a atenção na CPU porque prompt mais saída prevista fica abaixo de 64 tokens; por isso esses números medem GEMV Vulkan com atenção CPU e não representam o caminho de atenção GPU de contexto longo. O decode contabilizou sete forwards. As 763 esperas nos modelos de 36 camadas correspondem a cerca de 109 por forward, e não podem ser interpretadas como apenas uma fence no fim da camada. O contador e o caminho de submissões precisam ser reconciliados antes de usar esperas como proxy de tempo. O contraste de velocidade entre 0.6B e os modelos maiores confirma que tamanho do modelo domina essa carga; as três variantes ainda precisam de comparação com a referência sob o mesmo protocolo.
+
+### Linha de base de decode residente — cinco rodadas aquecidas — 20/12/2026
+
+Para isolar a cadeia Vulkan usada quando o contexto previsto alcança 64 tokens, executei seis rodadas por modelo com o texto de usuário `teste ` repetido 55 vezes e `max_tokens=8`. A primeira rodada foi descartada; as faixas abaixo mostram mínimo–máximo das cinco restantes. Build, GPU e configuração permaneceram iguais (`build-gcc`, Release, MinGW 16.2.0, RX 580, tile 8×1):
+
+| Modelo | Prefill, mediana (faixa) | Decode, mediana (faixa) | Esperas decode | Esperas/forward (7 forwards) | Tokens greedy repetidos |
+|---|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | 8,07 (7,97–8,17) tokens/s | 5,95 (5,85–6,07) tokens/s | 259 | 37 | 8/8 |
+| Qwen2.5 Coder 3B Q4_K_M | 6,04 (5,85–6,37) tokens/s | 4,93 (4,81–5,01) tokens/s | 259 | 37 | 8/8 |
+
+O benchmark contou 288 lotes de atenção GPU e zero tokens de atenção CPU em cada modelo. Esta é a linha de base apropriada para a proposta de manter o hidden state entre camadas. Para comparação, no prompt curto `Oi` o caminho de atenção CPU foi selecionado e o contador registrou 109 esperas por forward; não misturar os dois caminhos ao avaliar uma otimização. Ainda falta repetir pelo menos cinco rodadas após a mudança, medir a referência `llama.cpp` com os mesmos IDs de entrada e verificar paridade até EOS. Os IDs completos observados no comando `generate` antes da mudança foram Qwen3 `81096 0 26525 232 45674 39486 30 26525 232` e Qwen2.5 `42719 1953 0 45674 1133 704 86059 277 24709 73158 30`.

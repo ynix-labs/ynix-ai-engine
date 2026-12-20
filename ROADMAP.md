@@ -2,6 +2,22 @@
 
 [← README do projeto](README.md) · [Progresso por etapas](docs/PROGRESS.md) · [Índice da documentação](docs/README.md) · [Compatibilidade de modelos](docs/MODEL_COMPATIBILITY.md) · [Validação numérica](docs/NUMERICAL_VALIDATION.md) · [Desempenho](docs/PERFORMANCE_STATUS.md)
 
+## 🎯 Meta global do projeto
+
+Entregar uma engine local completa, precisa e rápida, com resultados reproduzíveis, que carregue e execute cada família de modelos declarada como suportada sem depender de `llama.cpp` em runtime. Cada avanço deve ser medido contra uma referência independente, cobrir CPU e GPU quando aplicável e entrar na branch `main` depois de build e validação aprovados.
+
+### Critérios de conclusão
+
+- **Desempenho:** para cada arquitetura e quantização declaradas como suportadas, medir prefill e decode em hardware documentado, com prompts, contexto, limites e aquecimento equivalentes. A meta é atingir pelo menos 90% da taxa da referência otimizada no mesmo hardware em CPU e Vulkan, sem regressão de qualidade ou correção. Publicar mediana e dispersão de pelo menos cinco execuções aquecidas; manter a primeira execução separada.
+- **Precisão:** comparar IDs de entrada e saídas greedy token a token, e comparar logits por posição alinhada e estados intermediários por camada. Tolerâncias devem ser justificadas por formato, quantização e backend. Diferenças não alinhadas, não reproduzíveis ou sem explicação bloqueiam o aceite.
+- **Cobertura deste objetivo:** otimizar e validar os modelos Qwen2/Qwen3/Qwen3.5 de 0,6B a 4B na RX 580 e CPU de fallback, incluindo quantizações, contextos longos e fallback híbrido. Outras arquiteturas, embeddings, áudio, visão e recursos de aplicação ficam fora deste objetivo de performance.
+- **Robustez:** validar GGUF, tokenizer, templates, limites de memória, amostragem, API/SSE, concorrência e recuperação após erro. Builds limpos e a suíte automatizada devem passar nos toolchains Windows documentados.
+- **Entrega contínua:** após cada mudança validada, registrar evidência e limitações, criar commit e atualizar `main` no GitHub. Se build, comparação ou push falhar, registrar o bloqueio e continuar a partir dele.
+
+“Perfeitamente rápida e completa” significa cumprir esses critérios para todo o escopo listado; não significa apenas gerar uma resposta curta. A ordem de trabalho é medir a linha de base, corrigir o maior gargalo confirmado, validar equivalência numérica e funcional, comparar o desempenho novamente e só então integrar cada avanço.
+
+**Linha de base residente (20/12/2026):** cinco rodadas aquecidas, após uma rodada descartada, com prompt `teste ` repetido 55 vezes e saída de oito tokens. Qwen3 4B mediu mediana de 5,95 tokens/s no decode (faixa 5,85–6,07); Qwen2.5 Coder 3B, 4,93 (4,81–5,01). Ambos contabilizaram 37 esperas/forward quando o contexto previsto ativou atenção Vulkan. Em `Oi`, o limiar de 64 tokens seleciona atenção CPU e há 109 esperas/forward; essa diferença precisa permanecer explícita nas comparações. Detalhes em [desempenho](docs/PERFORMANCE_STATUS.md).
+
 ## 🎯 Meta da v1.0: core de linguagem
 
 A v1.0 será considerada **100% pronta** quando todos os critérios de aceite abaixo forem implementados e validados para os dois modelos-alvo:

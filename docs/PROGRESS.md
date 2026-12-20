@@ -14,14 +14,14 @@ O indicador visual acompanha o estágio de desenvolvimento; não é um percentua
 |---|---|---|---|
 | **01 · GGUF, memória e tokenizer** | 🟡 **EM ANDAMENTO** | GGUF v2/v3, mapeamento dos pesos e validação estrutural; 69/69 sequências de IDs numa amostra de três tokenizadores. | Cobertura diferencial mais ampla e fechar todos os limites de memória. |
 | **02 · Forward, KV cache e geração** | 🟡 **EM ANDAMENTO** | Qwen3 e Qwen2.5 geram pela CLI; IDs greedy de `Oi` coincidem com a referência até EOS. KV incremental ativo. | Resolver diferenças de distribuição dos logits e ampliar prompts, posições, templates e geração longa. |
-| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | GEMV, atenção GQA, KV device-local e camada completa de decode fundida; 37 esperas por forward nos dois Qwen-alvo. | Reduzir o retorno do hidden ao host, manter estados entre camadas e validar contexto/pressão de memória. |
+| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | GEMV, atenção GQA, KV device-local e camada completa fundida. São 37 esperas/forward no caminho com atenção GPU; solicitações curtas usam atenção CPU e chegam a 109. | Manter hidden state no device entre camadas e reduzir a sincronização em ambos os caminhos. |
 | **04 · Prefill em lote** | 🟠 **EM VALIDAÇÃO** | Lotes de até 128 tokens; fixture de 130 tokens coincide com execução incremental. O shader agora aceita tiles de até quatro linhas de saída e ativações; fixtures com 5 linhas passam. Os Qwen3 0.6B/1.7B preservaram 64 IDs entre tiles 1/2/4. | Não houve ganho consistente com linhas 2/4; tile 1 permanece padrão. Testar contextos próximos de 4.096 e continuar a otimização do kernel. |
 | **05 · Testes, referência e documentação** | 🟡 **EM ANDAMENTO** | Build Release e suíte automatizada passaram; comparadores CPU/GPU e scripts diferenciais estão disponíveis. | Localizar divergências por camada, aumentar cobertura de formatos e publicar medições reproduzíveis. |
 | **06 · API e release v1.0** | ⚪ **PENDENTE** | CLI, servidor HTTP e SSE já existem. | Fechar todos os critérios do roadmap e validar instalação, API, streaming e build reproduzível. |
 
 ## 📊 Marco de desempenho medido
 
-Esta barra mede **somente a redução das esperas Vulkan no decode**. A linha de base foi 109 esperas por forward; o build atual usa 37. A meta de engenharia para este indicador é uma espera no fim do forward completo.
+Esta barra mede **somente a redução das esperas Vulkan no decode com atenção GPU**, ativada quando `prompt_tokens + max_tokens >= 64`. Nesse caminho, a linha de base foi 109 esperas por forward e o build registrado usa 37. Prompts curtos usam atenção CPU e podem registrar 109 no build atual; não estão representados na barra. A meta de engenharia é uma espera no fim do forward completo.
 
 | Indicador | Antes | Atual | Meta | Progresso desta métrica |
 |---|---:|---:|---:|---:|
@@ -29,7 +29,7 @@ Esta barra mede **somente a redução das esperas Vulkan no decode**. A linha de
 | IDs greedy até EOS em `Oi` | Qwen3: 9 · Qwen2.5: 11 | **9 / 11 iguais** | Repetíveis | ✅ Nos dois modelos-alvo |
 | Fallback de GEMV para CPU na rodada RX 580 | 0 | **0** | 0 | ✅ Na carga medida |
 
-O cálculo da barra é `(109 − 37) ÷ (109 − 1)`. Isso **não** representa a porcentagem concluída do produto. Os 37 waits vêm de uma espera por cada uma das 36 camadas, mais uma para os logits. A taxa de decode medida em rodadas curtas não prova aceleração sustentada; veja os dados e limitações em [Desempenho](PERFORMANCE_STATUS.md).
+O cálculo da barra é `(109 − 37) ÷ (109 − 1)`. Isso **não** representa a porcentagem concluída do produto. Os 37 waits vêm de uma espera por cada uma das 36 camadas, mais uma para os logits, no caminho longo. A taxa de decode medida não prova aceleração sustentada; veja as medições de cinco rodadas e os limites do protocolo em [Desempenho](PERFORMANCE_STATUS.md).
 
 ## 🔬 O que está comprovado
 
@@ -42,7 +42,7 @@ O cálculo da barra é `(109 − 37) ÷ (109 − 1)`. Isso **não** representa a
 
 ## 🧭 Próximos marcos
 
-1. Manter ativações e estados hidden entre camadas no device; reduzir as 37 esperas por forward.
+1. Encadear duas camadas de decode com hidden state residente no device como primeiro marco; validar equivalência e depois ampliar a cadeia até uma espera por forward.
 2. Remover a cópia sombra do KV para a CPU sem perder o fallback híbrido.
 3. Levar embedding e RMSNorm de entrada da atenção para a GPU.
 4. Otimizar o tile 2D experimental do GEMM Q4_K/Q6_K; tile de 2/4 linhas já existe, mas não superou de forma consistente o tile 1.
