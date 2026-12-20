@@ -473,3 +473,14 @@ O build Release e o CTest passaram com Vulkan ativo e ICD inválido. O fixture t
 `diagnose-first-layer-qkv <modelo> <token_id>` compara Q/K/V com a mesma ativação, obtida do embedding do token e RMSNorm CPU. No Huihui Qwen3 4B, Q/K são Q4_K: RMSE Vulkan/CPU `0,0005633`/`0,0005773`; V é Q6_K e RMSE `0,000000033`. No Qwen2.5 Coder, Q/K Q4_K dão RMSE `0,0059365`/`0,0089662`, enquanto V Q6_K dá `0,000000247`. A implementação CPU quantiza ativações Q4_K para Q8_K; o shader Vulkan usa ativações F32. Isso identifica uma diferença numérica real no primeiro GEMV Q/K quando a entrada é idêntica. Não implica, por si só, que uma das rotas esteja errada.
 
 Conferi cada rota contra o `llama.cpp` local usando o mesmo ChatML, modelo, hardware RX 580 e modo de execução: o Qwen3 4B coincidiu por 24 tokens tanto em CPU-only quanto em Vulkan. As referências de CPU e Vulkan também divergem no token 19 entre si. O Qwen2.5 Coder coincidiu em ambos os backends até EOS `151645`. Portanto, o teste anterior GPU/CPU detecta diferenças entre os contratos numéricos dos backends; não deve ser interpretado isoladamente como falha de paridade com `llama.cpp`. Ainda faltam geração até EOS no Qwen3 e sequências/contextos longos. Essas comparações validam IDs nos prefixos testados, não as distribuições completas.
+
+### Repetição do benchmark com processos ChatGPT ativos — 20/12/2026
+
+Repeti seis rodadas por modelo no mesmo build Release `build-gcc`, com o mesmo prompt (`teste ` repetido 55 vezes) e oito tokens de saída. Descartei a primeira rodada. Havia vários processos ChatGPT ativos no computador; esta é uma amostra sob essa carga, não uma comparação isolada de hardware.
+
+| Modelo | Prefill médio (faixa) | Decode médio (faixa) | Prefill waits | Decode waits / forwards | IDs nas rodadas |
+|---|---:|---:|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | 21,64 (21,52–21,78) tok/s | 5,80 (5,76–5,89) tok/s | 73 | 7 / 7 | 8/8 repetidos |
+| Qwen2.5 Coder 3B Q4_K_M | 28,80 (28,63–29,01) tok/s | 7,45 (7,39–7,54) tok/s | 73 | 7 / 7 | 8/8 repetidos |
+
+As cinco rodadas aquecidas variaram pouco nesta amostra, e cada forward de decode usou uma espera Vulkan. A primeira rodada demorou mais por incluir carregamento e aquecimento. As taxas ficaram próximas da série anterior; a presença dos processos ChatGPT, sem medir o uso instantâneo de CPU/GPU de cada processo, não permite atribuir causalmente diferenças à carga concorrente. Os oito tokens repetidos não substituem a validação greedy até EOS, registrada separadamente.

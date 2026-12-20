@@ -21,15 +21,15 @@ O indicador visual acompanha o estágio de desenvolvimento; não é um percentua
 
 ## 📊 Marco de desempenho medido
 
-Esta barra mede **somente a redução das esperas Vulkan no decode com atenção GPU**, ativada quando `prompt_tokens + max_tokens >= 64`. Nesse caminho, a linha de base registrada era 109 esperas por forward; a cadeia de profundidade completa registra duas: uma para as camadas e outra para logits. Prompts curtos usam atenção CPU e continuam em outro caminho. A meta de engenharia é uma espera no fim do forward completo.
+Esta barra mede **somente a redução das esperas Vulkan no decode com atenção GPU**, ativada quando `prompt_tokens + max_tokens >= 64`. Nesse caminho, a linha de base registrada era 109 esperas por forward; a cadeia de profundidade completa registra uma espera no fim do forward, após camadas, RMSNorm e logits. Prompts curtos usam atenção CPU e continuam em outro caminho.
 
 | Indicador | Antes | Atual | Meta | Progresso desta métrica |
 |---|---:|---:|---:|---:|
-| Esperas Vulkan por forward de decode | 109 | **2** | 1 | **99,1% da redução planejada** |
+| Esperas Vulkan por forward de decode | 109 | **1** | 1 | **100% desta métrica** |
 | IDs greedy até EOS em `Oi` | Qwen3: 9 · Qwen2.5: 11 | **9 / 11 iguais** | Repetíveis | ✅ Nos dois modelos-alvo |
 | Fallback de GEMV para CPU na rodada RX 580 | 0 | **0** | 0 | ✅ Na carga medida |
 
-O cálculo da barra é `(109 − 1) ÷ (109 − 1)`. Isso **não** representa a porcentagem concluída do produto. A cadeia de camadas, RMSNorm final e logits agora são concluídos em uma submissão/fence por forward nos quatro modelos Qwen2/Qwen3 validados. Veja as medições e limites em [Desempenho](PERFORMANCE_STATUS.md).
+O cálculo da barra é `(109 − 1) ÷ (109 − 1)`. Isso **não** representa a porcentagem concluída do produto. A cadeia de camadas, RMSNorm final e logits são concluídos em uma submissão/fence por forward nos quatro modelos Qwen2/Qwen3 validados. Veja as medições e limites em [Desempenho](PERFORMANCE_STATUS.md).
 
 ## 🔬 O que está comprovado
 
