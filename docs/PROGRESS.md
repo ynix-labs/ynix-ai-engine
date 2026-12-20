@@ -72,3 +72,5 @@ Tile de duas linhas de saída com token tile 16 mediu 25,20 tok/s, abaixo de 26,
 **Experimento Q4_K emparelhado (20/12/2026):** especialização original no shader batelado: decodifica nibbles em pares e reutiliza byte/metadata. No Qwen3 0.6B/512, duas séries por lado alternadas deram 138,24 tok/s contra 135,01 (+2,4%); IDs iguais ao llama.cpp. A 1.024 tokens, 103,47 tok/s, praticamente empate com 103,54 da base. Workgroup 128 e tile de duas linhas perderam (130,85 e 125,94). Mantive 64×1. O ganho curto é modesto; o GEMM de prefill continua pendente.
 
 A variante também passou a comparação exata de oito IDs em 1.024 tokens (`151667 198 32313 11 1077 594 1490 1128`).
+
+**Tiles e reutilização de ativações rejeitados (Qwen3 0.6B/512):** tile de 16 tokens mediu 127,10 tok/s contra 138,24 no tile 8. Duas linhas de saída com ativações diretas no shader: 128,70 tok/s; compartilhadas no LDS: 105,09 tok/s (53 VGPR, 8 KiB LDS); arrays locais por lane, uma linha: 121,48 tok/s (59 VGPR). Voltei para 8 tokens/workgroup 64/uma linha. Build Release e CTest aprovados após a restauração.
