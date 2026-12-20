@@ -56,3 +56,5 @@ O cálculo da barra é `(109 − 1) ÷ (109 − 1)`. Isso **não** representa a 
 - `51e7f70` — registra e investiga o custo de sincronização Vulkan.
 
 O histórico completo e os critérios de conclusão ficam no [ROADMAP.md](../ROADMAP.md); os números de cada medição estão em [PERFORMANCE_STATUS.md](PERFORMANCE_STATUS.md).
+
+O lote de prefill Vulkan agora é de 256 tokens. No Qwen3 4B/512 reduziu esperas de 145 para 73, com +2,1% de prefill em uma série de seis execuções e IDs estáveis. CTest passou com Vulkan e sem ICD; a variação ainda pode refletir carga compartilhada do sistema.

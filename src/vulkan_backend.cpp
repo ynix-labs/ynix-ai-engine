@@ -1427,7 +1427,7 @@ struct VulkanBackend::Impl {
         const TensorInfo& output_tensor, std::span<const std::byte> output_weights,
         const VulkanFfnRequest* ffn) {
         if (query_heads == 0 || kv_heads == 0 || head_dimension == 0 || query_heads % kv_heads != 0 ||
-            token_count == 0 || token_count > 128 || max_context == 0 || max_context > 4096 ||
+            token_count == 0 || token_count > max_vulkan_prefill_token_batch || max_context == 0 || max_context > 4096 ||
             position > max_context || token_count > max_context - position ||
             properties.limits.maxComputeSharedMemorySize < 4096u * sizeof(float) + 128u * sizeof(float) + 2u * sizeof(float) ||
             query_heads > properties.limits.maxComputeWorkGroupCount[0] ||
@@ -1915,7 +1915,8 @@ struct VulkanBackend::Impl {
         if (qkv_projections.size() != 3 || query_heads == 0 || kv_heads == 0 ||
             query_heads % kv_heads != 0 || head_dimension == 0 || head_dimension > 128 ||
             head_dimension % 2 != 0 || max_context == 0 || max_context > 4096 || token_count == 0 ||
-            token_count > 128 || position > max_context || token_count > max_context - position ||
+            token_count > max_vulkan_prefill_token_batch || position > max_context ||
+            token_count > max_context - position ||
             query_heads > UINT32_MAX || kv_heads > UINT32_MAX ||
             head_dimension > UINT32_MAX || position > UINT32_MAX || normalized_input.empty() ||
             !(rms_norm_epsilon > 0.0f) || !(rope_frequency_base > 0.0f)) return std::nullopt;

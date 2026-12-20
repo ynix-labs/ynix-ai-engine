@@ -12,6 +12,8 @@
 
 namespace ynix_ai_engine {
 
+inline constexpr std::size_t max_vulkan_prefill_token_batch = 256;
+
 struct VulkanMatVecRequest {
     const TensorInfo* tensor{};
     std::span<const std::byte> weights;

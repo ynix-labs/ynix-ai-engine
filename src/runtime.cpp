@@ -340,7 +340,7 @@ std::vector<std::vector<float>> QwenRuntime::matvec_token_batch(
         inputs.size() != token_count * input_width)
         throw std::invalid_argument("dimensoes invalidas para matvec de tokens em lote");
 
-    constexpr std::size_t token_chunk = 128;
+    constexpr std::size_t token_chunk = max_vulkan_prefill_token_batch;
     std::vector<std::vector<float>> outputs(names.size());
     for (std::size_t first = 0; first < token_count; first += token_chunk) {
         const auto count = std::min(token_chunk, token_count - first);
@@ -827,7 +827,7 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
                 ffn_projections[index] = {&item, model_.tensor_data(item)};
             }
             const auto& output_projection = tensor(prefix + "attn_output.weight");
-            constexpr std::size_t fused_prefill_chunk = 128;
+            constexpr std::size_t fused_prefill_chunk = max_vulkan_prefill_token_batch;
             for (std::size_t first = 0; first < token_count; first += fused_prefill_chunk) {
                 const auto count = std::min(fused_prefill_chunk, token_count - first);
                 const auto residual_chunk = std::span<const float>(residual).subspan(
@@ -928,7 +928,7 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
                 {&tensor(prefix + "ffn_down.weight"), model_.tensor_data(tensor(prefix + "ffn_down.weight"))}}};
             const auto& output_projection = tensor(prefix + "attn_output.weight");
             attention_output_values.reserve(tail_hidden_count);
-            constexpr std::size_t attention_chunk = 128;
+            constexpr std::size_t attention_chunk = max_vulkan_prefill_token_batch;
             for (std::size_t first = 0; first < tail_token_count; first += attention_chunk) {
                 const auto count = std::min(attention_chunk, tail_token_count - first);
                 const auto chunk_residual = tail_residual.subspan(
@@ -958,7 +958,7 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
         if (fused_attention && !fused_attention_mlp) {
             const auto& output_projection = tensor(prefix + "attn_output.weight");
             attention_output_values.reserve(tail_hidden_count);
-            constexpr std::size_t attention_chunk = 128;
+            constexpr std::size_t attention_chunk = max_vulkan_prefill_token_batch;
             for (std::size_t first = 0; first < tail_token_count; first += attention_chunk) {
                 const auto count = std::min(attention_chunk, tail_token_count - first);
                 const auto q = std::span<const float>(query).subspan(first * query_width, count * query_width);
