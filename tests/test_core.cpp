@@ -704,7 +704,7 @@ void test_vulkan_qwen_decode_pair() {
         layer.ffn_norm = {1.04f, 0.95f, 1.08f, 0.93f};
         auto& request = requests[index];
         request.layer = index;
-        if (index == 1) request.attention_norm = layer.attention_norm;
+        request.attention_norm = layer.attention_norm;
         request.ffn_norm = layer.ffn_norm;
         for (std::size_t projection = 0; projection < 3; ++projection)
             request.qkv_projections[projection] = {&layer.tensors[projection], layer.weights[projection]};
@@ -752,7 +752,7 @@ void test_vulkan_qwen_decode_pair() {
 
     backend->reset_submission_counters();
     const auto actual = backend->try_qwen_decode_pair(0, 8, query_heads, kv_heads, head_dim,
-        1e-6f, 10000.0f, first_normalized, first_residual, requests);
+        1e-6f, 10000.0f, first_residual, requests);
     require(actual.has_value(), "Vulkan Qwen decode pair did not execute");
     require(actual->output.size() == hidden, "Vulkan Qwen decode pair returned the wrong hidden width");
     for (std::size_t i = 0; i < hidden; ++i)

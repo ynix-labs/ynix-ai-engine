@@ -80,6 +80,7 @@ struct VulkanBackend::Impl {
     std::array<VkDescriptorSet, 11> descriptor_sets{};
     std::array<VkDescriptorSet, 11> pair_descriptor_sets{};
     VkDescriptorSet pair_input_norm_descriptor_set{VK_NULL_HANDLE};
+    VkDescriptorSet initial_norm_descriptor_set{VK_NULL_HANDLE};
     VkDescriptorSet attention_descriptor_set{VK_NULL_HANDLE};
     VkDescriptorSet pair_attention_descriptor_set{VK_NULL_HANDLE};
     VkPipelineLayout pipeline_layout{VK_NULL_HANDLE};
@@ -400,9 +401,9 @@ struct VulkanBackend::Impl {
         vkDestroyShaderModule(device, attention_shader, nullptr);
         check_vk(attention_pipeline_result, "vkCreateComputePipelines(attention)");
 
-        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 100};
+        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 104};
         VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pool_info.maxSets = 25;
+        pool_info.maxSets = 26;
         pool_info.poolSizeCount = 1;
         pool_info.pPoolSizes = &pool_size;
         check_vk(vkCreateDescriptorPool(device, &pool_info, nullptr, &descriptor_pool), "vkCreateDescriptorPool");
@@ -422,6 +423,12 @@ struct VulkanBackend::Impl {
         check_vk(vkAllocateDescriptorSets(device, &pair_set_info, pair_sets.data()), "vkAllocateDescriptorSets(pair)");
         std::copy_n(pair_sets.begin(), pair_descriptor_sets.size(), pair_descriptor_sets.begin());
         pair_input_norm_descriptor_set = pair_sets.back();
+        VkDescriptorSetAllocateInfo initial_norm_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        initial_norm_set_info.descriptorPool = descriptor_pool;
+        initial_norm_set_info.descriptorSetCount = 1;
+        initial_norm_set_info.pSetLayouts = &descriptor_layout;
+        check_vk(vkAllocateDescriptorSets(device, &initial_norm_set_info, &initial_norm_descriptor_set),
+                 "vkAllocateDescriptorSets(initial norm)");
         VkDescriptorSetAllocateInfo attention_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         attention_set_info.descriptorPool = descriptor_pool;
         std::array<VkDescriptorSetLayout, 2> attention_layouts{attention_descriptor_layout, attention_descriptor_layout};
@@ -2125,14 +2132,13 @@ struct VulkanBackend::Impl {
         std::size_t position, std::size_t max_context,
         std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
         float rms_norm_epsilon, float rope_frequency_base,
-        std::span<const float> first_normalized, std::span<const float> first_residual,
+        std::span<const float> first_residual,
         const std::array<VulkanDecodeLayerRequest, 2>& layers) {
         if (layers[1].layer != layers[0].layer + 1 || query_heads == 0 || kv_heads == 0 ||
             query_heads % kv_heads != 0 || head_dimension == 0 || head_dimension > 128 ||
             head_dimension % 2 != 0 || max_context == 0 || max_context > 4096 ||
             position >= max_context || query_heads > UINT32_MAX || kv_heads > UINT32_MAX ||
-            head_dimension > UINT32_MAX || position > UINT32_MAX || first_normalized.empty() ||
-            first_normalized.size() != first_residual.size() ||
+            head_dimension > UINT32_MAX || position > UINT32_MAX || first_residual.empty() ||
             !(rms_norm_epsilon > 0.0f) || !(rope_frequency_base > 0.0f)) return std::nullopt;
 
         constexpr std::size_t projection_count = 7;
@@ -2179,7 +2185,7 @@ struct VulkanBackend::Impl {
             return width / block_width * (type == 8 ? 34 : type == 12 ? 144 : type == 13 ? 176 : 210);
         };
         try {
-            const auto hidden_width = first_normalized.size();
+            const auto hidden_width = first_residual.size();
             const auto q_width = query_heads * head_dimension;
             const auto kv_width = kv_heads * head_dimension;
             if (hidden_width > UINT32_MAX ||
@@ -2202,14 +2208,13 @@ struct VulkanBackend::Impl {
                     request.ffn_projections[1].tensor == nullptr ||
                     request.ffn_projections[2].tensor == nullptr ||
                     request.output_projection == nullptr ||
-                    (!request.attention_norm.empty() && request.attention_norm.size() != hidden_width) ||
+                    request.attention_norm.size() != hidden_width ||
                     (!request.q_norm.empty() && request.q_norm.size() != head_dimension) ||
                     (!request.k_norm.empty() && request.k_norm.size() != head_dimension) ||
                     (!request.q_bias.empty() && request.q_bias.size() != q_width) ||
                     (!request.k_bias.empty() && request.k_bias.size() != kv_width) ||
                     (!request.v_bias.empty() && request.v_bias.size() != kv_width)) return std::nullopt;
-                if ((layer_slot == 1 && request.attention_norm.size() != hidden_width) ||
-                    request.output_projection->dimensions.size() < 2 ||
+                if (request.output_projection->dimensions.size() < 2 ||
                     request.output_projection->dimensions[0] != q_width ||
                     !supported_type(request.output_projection->type)) return std::nullopt;
 
@@ -2289,23 +2294,19 @@ struct VulkanBackend::Impl {
                 item.auxiliary_size = 2 * head_dimension + q_width + 2 * kv_width + head_dimension;
                 const auto residual_offset = hidden_width + item.auxiliary_size;
                 item.residual_offset = residual_offset;
-                item.attention_norm_offset = residual_offset;
-                item.ffn_norm_offset = residual_offset + (layer_slot == 0 ? hidden_width : hidden_width);
+                item.attention_norm_offset = residual_offset + hidden_width;
+                item.ffn_norm_offset = item.attention_norm_offset + hidden_width;
                 if (item.auxiliary_offset > max_range / sizeof(float) ||
                     item.auxiliary_size > max_range / sizeof(float) - item.auxiliary_offset ||
                     item.ffn_norm_offset > max_range / sizeof(float) - hidden_width) return std::nullopt;
 
-                item.host_values.assign(hidden_width + item.auxiliary_size + 2 * hidden_width, 0.0f);
+                item.host_values.assign(hidden_width + item.auxiliary_size + 3 * hidden_width, 0.0f);
                 if (layer_slot == 0) {
-                    if (request.attention_norm.size() != 0) return std::nullopt;
-                    std::copy(first_normalized.begin(), first_normalized.end(), item.host_values.begin());
                     std::copy(first_residual.begin(), first_residual.end(),
                               item.host_values.begin() + static_cast<std::ptrdiff_t>(item.residual_offset));
-                } else {
-                    if (request.attention_norm.size() != hidden_width) return std::nullopt;
-                    std::copy(request.attention_norm.begin(), request.attention_norm.end(),
-                              item.host_values.begin() + static_cast<std::ptrdiff_t>(item.attention_norm_offset));
                 }
+                std::copy(request.attention_norm.begin(), request.attention_norm.end(),
+                          item.host_values.begin() + static_cast<std::ptrdiff_t>(item.attention_norm_offset));
                 const auto aux = item.host_values.begin() + static_cast<std::ptrdiff_t>(item.auxiliary_offset);
                 auto copy_aux = [&](std::span<const float> source, std::size_t offset) {
                     if (!source.empty()) std::copy(source.begin(), source.end(), aux + static_cast<std::ptrdiff_t>(offset));
@@ -2420,8 +2421,8 @@ struct VulkanBackend::Impl {
                 const auto& layer = layers[slot];
                 const auto& item = prepared[slot];
                 const auto& sets = slot == 0 ? descriptor_sets : pair_descriptor_sets;
-                auto& request_activation = slot == 0 ? input : norm_pair;
-                const VkDeviceSize activation_offset = slot == 0 ? 0 : hidden_bytes;
+                auto& request_activation = norm_pair;
+                const VkDeviceSize activation_offset = hidden_bytes;
                 auto& host_buffer = slot == 0 ? input : pair_input;
                 for (std::size_t index = 0; index < 3; ++index) {
                     auto& weights = *uploaded[slot * projection_count + index];
@@ -2489,6 +2490,12 @@ struct VulkanBackend::Impl {
                 {norm_pair.handle, 0, 2 * hidden_bytes},
                 {hidden_pair.handle, 0, hidden_bytes}};
             write_set(pair_input_norm_descriptor_set, input_norm_infos);
+            const VkDescriptorBufferInfo initial_norm_infos[4]{
+                {input.handle, 0, prepared[0].host_bytes},
+                {input.handle, 0, prepared[0].host_bytes},
+                {norm_pair.handle, 0, 2 * hidden_bytes},
+                {input.handle, 0, prepared[0].host_bytes}};
+            write_set(initial_norm_descriptor_set, initial_norm_infos);
 
             begin_commands();
             record_weight_upload_barrier();
@@ -2700,6 +2707,24 @@ struct VulkanBackend::Impl {
                 vkCmdDispatch(command_buffer, static_cast<std::uint32_t>((item.hidden_width + 127) / 128), 1, 1);
             };
 
+            vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, residual_rms_pipeline);
+            vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
+                                    0, 1, &initial_norm_descriptor_set, 0, nullptr);
+            const std::array<std::uint32_t, 8> initial_norm_parameters{
+                static_cast<std::uint32_t>(prepared[0].hidden_width),
+                static_cast<std::uint32_t>(prepared[0].residual_offset),
+                static_cast<std::uint32_t>(prepared[0].attention_norm_offset),
+                std::bit_cast<std::uint32_t>(rms_norm_epsilon), 3, 0, 0, 0};
+            vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(initial_norm_parameters), initial_norm_parameters.data());
+            vkCmdDispatch(command_buffer, 1, 1, 1);
+            VkMemoryBarrier initial_norm_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            initial_norm_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            initial_norm_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &initial_norm_barrier,
+                                 0, nullptr, 0, nullptr);
+
             record_layer(0);
             VkMemoryBarrier hidden_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
             hidden_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -2833,10 +2858,10 @@ std::optional<VulkanDecodePairResult> VulkanBackend::try_qwen_decode_pair(
     std::size_t position, std::size_t max_context,
     std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
     float rms_norm_epsilon, float rope_frequency_base,
-    std::span<const float> first_normalized, std::span<const float> first_residual,
+    std::span<const float> first_residual,
     const std::array<VulkanDecodeLayerRequest, 2>& layers) {
     return impl_->qwen_decode_pair(position, max_context, query_heads, kv_heads, head_dimension,
-        rms_norm_epsilon, rope_frequency_base, first_normalized, first_residual, layers);
+        rms_norm_epsilon, rope_frequency_base, first_residual, layers);
 }
 
 std::optional<std::vector<float>> VulkanBackend::try_swiglu_down(

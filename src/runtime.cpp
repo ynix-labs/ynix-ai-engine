@@ -548,7 +548,6 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
             std::array<std::vector<float>, 2> v_biases;
             std::array<std::vector<float>, 2> ffn_norms;
             const auto first_residual = hidden;
-            auto first_normalized = hidden;
             for (std::size_t slot = 0; slot < requests.size(); ++slot) {
                 const auto current_layer = layer + slot;
                 const auto prefix = "blk." + std::to_string(current_layer) + ".";
@@ -563,7 +562,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
                 if (has_tensor(prefix + "attn_v.bias")) v_biases[slot] = vector(prefix + "attn_v.bias");
                 auto& request = requests[slot];
                 request.layer = current_layer;
-                if (slot == 1) request.attention_norm = attention_norms[slot];
+                request.attention_norm = attention_norms[slot];
                 request.q_norm = q_norms[slot];
                 request.k_norm = k_norms[slot];
                 request.q_bias = q_biases[slot];
@@ -586,11 +585,10 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
                     request.ffn_projections[projection] = {&item, model_.tensor_data(item)};
                 }
             }
-            cpu_rms_norm(first_normalized, attention_norms[0], config_.rms_norm_epsilon);
             if (auto result = vulkan_->try_qwen_decode_pair(
                     position, gpu_attention_context_capacity_, config_.query_heads, config_.kv_heads,
                     config_.head_dimension, config_.rms_norm_epsilon, config_.rope_frequency_base,
-                    first_normalized, first_residual, requests)) {
+                    first_residual, requests)) {
                 kv_cache_.append(layer, position, result->keys[0], result->values[0]);
                 kv_cache_.append(layer + 1, position, result->keys[1], result->values[1]);
                 hidden = std::move(result->output);

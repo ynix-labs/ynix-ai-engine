@@ -118,7 +118,7 @@ public:
         std::size_t position, std::size_t max_context,
         std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
         float rms_norm_epsilon, float rope_frequency_base,
-        std::span<const float> first_normalized, std::span<const float> first_residual,
+        std::span<const float> first_residual,
         const std::array<VulkanDecodeLayerRequest, 2>& layers);
 
     // Runs gate/up projections, SwiGLU activation, and down for one or more token rows

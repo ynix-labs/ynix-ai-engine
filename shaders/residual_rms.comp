@@ -60,6 +60,26 @@ void main() {
         return;
     }
 
+    if (parameters.mode == 3u) {
+        if (lane == 0u) {
+            precise float sum_squares = 0.0;
+            for (uint i = 0u; i < parameters.hidden_width; ++i) {
+                precise float value = host_values[parameters.residual_offset + i];
+                sum_squares = sum_squares + value * value;
+            }
+            float epsilon = uintBitsToFloat(parameters.epsilon_bits);
+            inverse_rms = 1.0 / sqrt(sum_squares / float(parameters.hidden_width) + epsilon);
+        }
+        barrier();
+        for (uint i = lane; i < parameters.hidden_width; i += 128u) {
+            float value = host_values[parameters.residual_offset + i];
+            output_values[i] = value;
+            output_values[parameters.hidden_width + i] =
+                value * inverse_rms * host_values[parameters.norm_offset + i];
+        }
+        return;
+    }
+
     uint index = gl_GlobalInvocationID.x;
     if (index < parameters.hidden_width)
         output_values[index] = attention[index] + host_values[parameters.residual_offset + index];
