@@ -1022,6 +1022,8 @@ std::vector<float> QwenRuntime::evaluate_prompt(const std::vector<ChatMessage>& 
     if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
     if (prompt_ids.size() > config_.context_length)
         throw std::out_of_range("prompt excede contexto configurado");
+    gpu_attention_context_capacity_ = prompt_ids.size();
+    gpu_attention_preferred_ = prompt_ids.size() >= 64;
     return forward_prompt_tokens(prompt_ids);
 }
 
@@ -1033,6 +1035,8 @@ std::vector<float> QwenRuntime::evaluate_raw_prompt(std::string_view prompt,
     if (prompt_ids.empty()) throw std::invalid_argument("prompt nao gerou tokens");
     if (prompt_ids.size() > config_.context_length)
         throw std::out_of_range("prompt excede contexto configurado");
+    gpu_attention_context_capacity_ = prompt_ids.size();
+    gpu_attention_preferred_ = prompt_ids.size() >= 64;
     return forward_prompt_tokens(prompt_ids);
 }
 
@@ -1047,6 +1051,8 @@ IncrementalDecodeDiagnostics QwenRuntime::evaluate_incremental_raw_prompt(
     if (prompt_ids.size() > config_.context_length ||
         suffix_token_ids.size() > config_.context_length - prompt_ids.size())
         throw std::out_of_range("prompt e sufixo excedem contexto configurado");
+    gpu_attention_context_capacity_ = prompt_ids.size() + suffix_token_ids.size();
+    gpu_attention_preferred_ = gpu_attention_context_capacity_ >= 64;
 
     capture_decode_layer_outputs_ = true;
     try {

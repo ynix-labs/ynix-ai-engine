@@ -54,7 +54,7 @@ if ($referenceResponse.stop_type -eq 'eos' -and $referenceIds.Count -gt 0) {
     else { $referenceIds = @() }
 }
 
-$generateArguments = @('generate', $Model, $UserPrompt, "$MaxTokens", '--ids')
+$generateArguments = @('generate', $Model, $UserPrompt, "$MaxTokens", '--ids', '--prompt-ids')
 if (-not $CpuOnly -and $GpuMemoryLimitMiB -gt 0) {
     $generateArguments += @('--gpu-memory-limit-mib', "$GpuMemoryLimitMiB")
 }
@@ -78,6 +78,12 @@ finally {
 if ($LASTEXITCODE -ne 0) { throw 'Ynix generate falhou.' }
 $generatedLine = $ynixOutput | Where-Object { $_ -match '^Generated IDs:' } | Select-Object -Last 1
 if (-not $generatedLine) { throw 'Ynix generate não retornou os IDs gerados.' }
+$effectivePromptLine = $ynixOutput | Where-Object { $_ -match '^Prompt IDs:' } | Select-Object -Last 1
+if (-not $effectivePromptLine) { throw 'Ynix generate não retornou os IDs efetivos do prompt.' }
+$effectivePromptIds = @(($effectivePromptLine -replace '^Prompt IDs:\s*', '').Trim() -split '\s+' | ForEach-Object { [uint32] $_ })
+if (($referencePromptIds -join ',') -ne ($effectivePromptIds -join ',')) {
+    throw "O prompt enviado à referência difere do prompt efetivo de generate.`nReferência: $($referencePromptIds -join ' ')`nGenerate: $($effectivePromptIds -join ' ')"
+}
 $generatedLineIndex = [Array]::IndexOf([object[]]$ynixOutput, [object]$generatedLine)
 $ynixText = if ($generatedLineIndex -gt 0) {
     ($ynixOutput[0..($generatedLineIndex - 1)] -join [Environment]::NewLine).TrimEnd([char]13, [char]10)

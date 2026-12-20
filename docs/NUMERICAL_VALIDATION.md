@@ -18,6 +18,12 @@ O comparador agora solicita `n_probs` igual ao tamanho do vocabulário do GGUF, 
 
 O kernel combinado executa projeções gate/up, SwiGLU e down em uma submissão e permite quantização diferente por matriz. Fixtures Q4_K uniforme e misto Q4_K/Q6_K comparam a saída com os operadores CPU e passam com tolerância absoluta `2e-4`. A comparação corrigida de `response.tokens` confirmou correspondência exata até EOS nos dois modelos-alvo: nove IDs no Qwen3 e onze no Qwen2.5 Coder, em CPU-only. O Qwen3 também coincidiu no caminho Vulkan automático. A fusão não fecha a validação numérica por camada nem substitui a comparação completa dos logits.
 
+## Alinhamento do prompt e divergência no prefill longo
+
+`compare_reference_generation.ps1` agora pede à CLI `--prompt-ids` e compara os IDs ChatML efetivamente usados por `generate` com os IDs enviados à referência. Isso evita aceitar uma comparação com prompt apenas parecido. As funções de avaliação/dump também configuram o caminho de atenção Vulkan de acordo com o comprimento da sequência; anteriormente deixavam a capacidade em zero e podiam medir atenção CPU enquanto `generate` usava atenção Vulkan.
+
+No Huihui Qwen3 4B Q4_K_M, o prompt ChatML com 128 repetições de `teste` (137 tokens) produziu IDs corretos e iguais entre CPU-only e `llama-server` nos oito tokens testados: `2132 5868 1075 498 3003 6094 264 1293`. Vulkan automático divergiu no primeiro token (`481`); com limite de cache 1.024 MiB também divergiu. Com sufixo de referência `2132`, o trace alinhado de 36 layers mostrou RMSE de hidden `0,0015396` na camada 0 e `0,0410466` na camada 1, crescendo para RMSE `3,1855` nos logits (erro absoluto máximo `31,4446`; top IDs Vulkan/CPU `374`/`5868`). Esses números evidenciam divergência no caminho longo GPU, mas não isolam ainda o operador que a inicia; a diferença CPU Q4_K×Q8_K versus Vulkan F32 continua sendo um fator por medir. Geração curta coincidente não cobre esse caso.
+
 ## 🔬 Procedimento
 
 - Modelos GGUF no diretório compartilhado `%USERPROFILE%\Documents\Models`.

@@ -51,7 +51,7 @@ void usage() {
               << "  \"Ynix AI Engine\" score <modelo.gguf> <prompt> [top_k]\n"
               << "  \"Ynix AI Engine\" score-raw <modelo.gguf> <prompt_chatml> [top_k] [suffix_token_ids_csv]\n"
               << "  \"Ynix AI Engine\" dump-logits-raw <modelo.gguf> <prompt|-> <suffix_token_ids_csv> <saida.f32> [--context N] [--incremental] [--layer-trace arquivo]\n"
-              << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids] [--gpu-memory-limit-mib MiB]\n"
+              << "  \"Ynix AI Engine\" generate <modelo.gguf> <prompt> [max_tokens] [--ids] [--prompt-ids] [--gpu-memory-limit-mib MiB]\n"
               << "  \"Ynix AI Engine\" benchmark <modelo.gguf> <prompt> [max_tokens=32] [runs=3] [--gpu-memory-limit-mib MiB]\n"
               << "  \"Ynix AI Engine\" vulkan-info\n"
               << "  \"Ynix AI Engine\" diagnostics\n"
@@ -275,6 +275,7 @@ int run(int argc, char** argv) {
         try {
             const std::size_t max_tokens = argc >= 5 ? std::stoull(argv[4]) : 32;
             const bool show_ids = has_option(argc, argv, "--ids");
+            const bool show_prompt_ids = has_option(argc, argv, "--prompt-ids");
             const bool show_perf = has_option(argc, argv, "--perf");
             ynix_ai_engine::QwenRuntime runtime{utf8_path(argv[2]), 4096, gpu_memory_limit_bytes(argc, argv, 5)};
             ynix_ai_engine::GenerationOptions options;
@@ -285,6 +286,12 @@ int run(int argc, char** argv) {
             if (show_ids) {
                 std::cout << "\nGenerated IDs:";
                 for (const auto id : result.token_ids) std::cout << ' ' << id;
+            }
+            if (show_prompt_ids) {
+                const auto prompt = ynix_ai_engine::format_chat_prompt({{"user", argv[3]}}, runtime.model_info());
+                const auto prompt_ids = runtime.tokenizer().encode(prompt);
+                std::cout << "\nPrompt IDs:";
+                for (const auto id : prompt_ids) std::cout << ' ' << id;
             }
             if (show_perf) {
                 const double prefill_rate = result.prefill_seconds > 0.0
