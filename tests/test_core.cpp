@@ -323,7 +323,10 @@ void test_vulkan_quantized_matvec() {
         require(backend->weight_upload_submission_count() <= backend->queue_submission_count(),
                 "Vulkan weight-upload counter exceeds total submissions");
         require(actual->size() == expected.size(), "Vulkan quantized GEMV returned wrong width");
-        const float tolerance = type == 12 ? 2e-3f : type == 8 || type == 13 ? 2e-3f : 5e-4f;
+        // Paired Q6_K accumulation changes the F32 reduction grouping by a
+        // few ulps; keep the bound below 2e-3 absolute for that format.
+        const float tolerance = type == 12 ? 2e-3f : type == 8 || type == 13 ? 2e-3f :
+                                type == 14 ? 2e-3f : 5e-4f;
         for (std::size_t i = 0; i < rows; ++i) {
             if (std::abs((*actual)[i] - gpu_expected[i]) > tolerance)
                 throw std::runtime_error("Vulkan quantized GEMV differs from CPU reference for GGML type " +

@@ -206,3 +206,7 @@ No caminho de decode de um token, cada lane processa os nibbles baixo/alto de um
 ## GEMV Vulkan Q5_K pareado
 
 A rota de decode de um token compartilha a leitura dos dois nibbles e bits altos Q5_K por byte. No Qwen3 4B Q5_K_M, a mediana do decode passou de 5,15 para 6,69 tok/s nas cinco rodadas aquecidas (+30%); greedy coincidiu com `llama.cpp` até EOS. É evidência para uma configuração, não para todos os modelos Q5_K. Q6_K, Q8_0, F16, BF16, estados/logits e contexto longo continuam sem validação completa.
+
+## GEMV Vulkan Q6_K pareado
+
+O ramo Q6_K lê os dois bytes `ql` dos grupos adjacentes e reutiliza o byte `qh` para extrair os campos de dois bits, com escalas assinadas independentes. No Qwen3 4B Q6_K, decode passou de 6,09 para 8,73 tok/s nas cinco rodadas aquecidas (+43%) e coincidiu com `llama.cpp` até EOS. O fixture compara GEMV simples e batelado com CPU; usa limite absoluto `0,002` para a diferente ordem de soma, com erro observado de `0,00122` em valor próximo de `3960`. A cobertura não prova estabilidade de logits nem generaliza para todos os tamanhos/quantizações Q6_K.
