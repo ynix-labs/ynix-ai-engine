@@ -106,3 +106,5 @@ Cada marco estável será publicado em commits no repositório público `ynix-la
 **Tile de prefill 4×1 rejeitado (20/12/2026):** no Qwen3 4B/512, tile 4×1 mediu 18,15 tok/s aquecidos contra 26,40 no 16×1; 28 VGPR/2 KiB LDS contra 52 VGPR/8 KiB. O menor consumo de recursos não compensou a perda de throughput. Tile 16×1 restaurado e CTest aprovado com Vulkan e CPU-only.
 
 **Tile de prefill 8×1 também rejeitado (20/12/2026):** Qwen3 4B/512 mediu 24,19 tok/s contra 26,40 no 16×1 (−8,4%), embora usasse 36 VGPR/4 KiB LDS contra 52 VGPR/8 KiB. Mantive o tile 16×1; IDs repetíveis e CTest passou após restaurar a configuração padrão.
+
+**Tile de duas linhas de saída rejeitado (20/12/2026):** com token tile 16×1 no Qwen3 4B/512, duas linhas mediram 25,20 tok/s, 4,5% abaixo da linha única (26,40), e elevaram o uso de 52 VGPR/8 KiB para 68 VGPR/16 KiB LDS. Mantive uma linha e validei CTest em Vulkan/CPU-only.

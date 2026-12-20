@@ -64,3 +64,5 @@ Em Qwen3 4B/4.000 tokens, o lote 256 cortou esperas pela metade (1.153→577) e 
 Teste de tile 4×1 no Qwen3 4B/512: 18,15 tok/s contra 26,40 no 16×1; rejeitado. Tile 16×1 restaurado e CTest passou com Vulkan e CPU-only.
 
 Teste de tile 8×1: 24,19 tok/s (−8,4% vs. 16×1), também rejeitado. Recursos Vulkan caíram, throughput também; tile 16×1 restaurado e validado.
+
+Tile de duas linhas de saída com token tile 16 mediu 25,20 tok/s, abaixo de 26,40 na configuração de uma linha e com maior uso de VGPR/LDS. Rejeitado; padrão restaurado e CTest passou com Vulkan e CPU-only.
