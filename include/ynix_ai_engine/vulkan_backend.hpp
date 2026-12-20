@@ -27,6 +27,7 @@ struct VulkanFfnRequest {
     std::span<const float> residual;
     std::span<const float> norm_weights;
     std::array<VulkanMatVecRequest, 3> projections;
+    float rms_norm_epsilon{1e-6f};
 };
 
 struct VulkanDecodeLayerRequest {
@@ -92,13 +93,15 @@ public:
         std::size_t token_count,
         std::size_t input_width);
 
-    // Appends one already-normalized/rotated Q/K/V token to a device-local KV
-    // cache, runs causal GQA attention and the output projection in one submit.
+    // Appends already-normalized/rotated Q/K/V tokens to a device-local KV
+    // cache and runs causal GQA attention plus O projection in one submit.
+    // When ffn is supplied, it also runs residual/RMSNorm and the complete MLP.
     std::optional<std::vector<float>> try_attention_output_batch(
         std::size_t layer, std::size_t position, std::size_t max_context, std::size_t token_count,
         std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
         std::span<const float> queries, std::span<const float> keys, std::span<const float> values,
-        const TensorInfo& output_projection, std::span<const std::byte> output_weights);
+        const TensorInfo& output_projection, std::span<const std::byte> output_weights,
+        const VulkanFfnRequest* ffn = nullptr);
 
     // Decode path: Q/K/V projections, QK normalization, RoPE, KV append,
     // causal attention and O projection share one command submission.

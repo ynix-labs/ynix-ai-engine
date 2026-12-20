@@ -829,7 +829,43 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
 
         std::vector<float> attention_output_values;
         bool fused_attention = vulkan_ != nullptr && gpu_attention_preferred_;
+        bool fused_attention_mlp = false;
         if (fused_attention) {
+            const auto ffn_norm = vector(prefix + "ffn_norm.weight");
+            const std::array<VulkanMatVecRequest, 3> ffn_projections{{
+                {&tensor(prefix + "ffn_gate.weight"), model_.tensor_data(tensor(prefix + "ffn_gate.weight"))},
+                {&tensor(prefix + "ffn_up.weight"), model_.tensor_data(tensor(prefix + "ffn_up.weight"))},
+                {&tensor(prefix + "ffn_down.weight"), model_.tensor_data(tensor(prefix + "ffn_down.weight"))}}};
+            const auto& output_projection = tensor(prefix + "attn_output.weight");
+            attention_output_values.reserve(token_count * hidden_width);
+            constexpr std::size_t attention_chunk = 128;
+            for (std::size_t first = 0; first < token_count; first += attention_chunk) {
+                const auto count = std::min(attention_chunk, token_count - first);
+                const auto chunk_residual = std::span<const float>(residual).subspan(
+                    first * hidden_width, count * hidden_width);
+                const VulkanFfnRequest ffn_request{
+                    chunk_residual, ffn_norm, ffn_projections, config_.rms_norm_epsilon};
+                const auto q = std::span<const float>(query).subspan(first * query_width, count * query_width);
+                const auto k = std::span<const float>(key).subspan(first * kv_width, count * kv_width);
+                const auto v = std::span<const float>(value).subspan(first * kv_width, count * kv_width);
+                auto output = vulkan_->try_attention_output_batch(
+                    layer, first, gpu_attention_context_capacity_, count,
+                    config_.query_heads, config_.kv_heads, config_.head_dimension,
+                    q, k, v, output_projection, model_.tensor_data(output_projection), &ffn_request);
+                if (!output) {
+                    fused_attention = false;
+                    attention_output_values.clear();
+                    break;
+                }
+                ++gpu_batch_submissions_;
+                ++gpu_fused_mlp_submissions_;
+                ++gpu_attention_batches_;
+                gpu_attention_tokens_ += count;
+                attention_output_values.insert(attention_output_values.end(), output->begin(), output->end());
+            }
+            fused_attention_mlp = fused_attention;
+        }
+        if (fused_attention && !fused_attention_mlp) {
             const auto& output_projection = tensor(prefix + "attn_output.weight");
             attention_output_values.reserve(token_count * hidden_width);
             constexpr std::size_t attention_chunk = 128;
@@ -857,6 +893,12 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
             auto attention_outputs = matvec_token_batch({prefix + "attn_output.weight"}, attended,
                                                          token_count, query_width);
             attention_output_values = std::move(attention_outputs[0]);
+        }
+        if (fused_attention_mlp) {
+            if (attention_output_values.size() != hidden.size())
+                throw std::runtime_error("largura do bloco Vulkan atencao+MLP inesperada no prefill");
+            hidden = std::move(attention_output_values);
+            continue;
         }
         if (attention_output_values.size() != hidden.size())
             throw std::runtime_error("largura da projecao de atencao inesperada no prefill em lote");

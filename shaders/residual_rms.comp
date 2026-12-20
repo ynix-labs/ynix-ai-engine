@@ -96,6 +96,43 @@ void main() {
         return;
     }
 
+    if (parameters.mode == 5u) {
+        uint token = gl_WorkGroupID.y;
+        if (token >= parameters.unused0) return;
+        uint attention_base = token * parameters.hidden_width;
+        uint residual_base = parameters.residual_offset + attention_base;
+        uint output_base = token * parameters.hidden_width * 2u;
+        if (lane == 0u) {
+            precise float sum_squares = 0.0;
+            for (uint i = 0u; i < parameters.hidden_width; ++i) {
+                precise float value = attention[attention_base + i] + host_values[residual_base + i];
+                sum_squares = sum_squares + value * value;
+            }
+            float epsilon = uintBitsToFloat(parameters.epsilon_bits);
+            inverse_rms = 1.0 / sqrt(sum_squares / float(parameters.hidden_width) + epsilon);
+        }
+        barrier();
+        for (uint i = lane; i < parameters.hidden_width; i += 128u) {
+            float value = attention[attention_base + i] + host_values[residual_base + i];
+            output_values[output_base + i] = value;
+            output_values[output_base + parameters.hidden_width + i] =
+                value * inverse_rms * host_values[parameters.norm_offset + i];
+        }
+        return;
+    }
+
+    if (parameters.mode == 6u) {
+        uint index = gl_GlobalInvocationID.x;
+        uint value_count = parameters.hidden_width * parameters.unused0;
+        if (index < value_count) {
+            uint token = index / parameters.hidden_width;
+            uint within_token = index - token * parameters.hidden_width;
+            output_values[index] = attention[index] +
+                device_residual[token * parameters.hidden_width * 2u + within_token];
+        }
+        return;
+    }
+
     uint index = gl_GlobalInvocationID.x;
     if (index < parameters.hidden_width)
         output_values[index] = attention[index] + host_values[parameters.residual_offset + index];

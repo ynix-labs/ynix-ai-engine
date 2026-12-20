@@ -524,6 +524,78 @@ void test_vulkan_causal_attention_and_output_projection() {
     for (std::size_t i = 0; i < query_width; ++i)
         near((*expanded)[i], expanded_expected[i], 2e-4f,
              "grown Vulkan KV cache differs from CPU attention+projection");
+
+    backend->reset_kv_cache();
+    backend->reset_submission_counters();
+    constexpr std::size_t fused_tokens = 3, intermediate_width = 7;
+    const auto make_prefill_weights = [](std::size_t count, float scale, std::size_t phase) {
+        std::vector<float> result(count);
+        for (std::size_t i = 0; i < count; ++i)
+            result[i] = std::sin(static_cast<float>(i + phase) * 0.23f) * scale;
+        return result;
+    };
+    const auto to_prefill_bytes = [](const std::vector<float>& weights) {
+        std::vector<std::byte> result(weights.size() * sizeof(float));
+        std::memcpy(result.data(), weights.data(), result.size());
+        return result;
+    };
+    const ynix_ai_engine::TensorInfo gate_tensor{"prefill_gate", {query_width, intermediate_width}, 0, 0};
+    const ynix_ai_engine::TensorInfo up_tensor{"prefill_up", {query_width, intermediate_width}, 0, 0};
+    const ynix_ai_engine::TensorInfo down_tensor{"prefill_down", {intermediate_width, query_width}, 0, 0};
+    const auto gate_weights = to_prefill_bytes(make_prefill_weights(query_width * intermediate_width, 0.12f, 83));
+    const auto up_weights = to_prefill_bytes(make_prefill_weights(query_width * intermediate_width, 0.14f, 89));
+    const auto down_weights = to_prefill_bytes(make_prefill_weights(query_width * intermediate_width, 0.1f, 97));
+    const std::array<ynix_ai_engine::VulkanMatVecRequest, 3> ffn_requests{{
+        {&gate_tensor, gate_weights}, {&up_tensor, up_weights}, {&down_tensor, down_weights}}};
+    std::vector<float> ffn_residual(fused_tokens * query_width);
+    for (std::size_t i = 0; i < ffn_residual.size(); ++i)
+        ffn_residual[i] = std::sin(static_cast<float>(i) * 0.17f);
+    const auto ffn_norm = make_prefill_weights(query_width, 0.13f, 101);
+    const ynix_ai_engine::VulkanFfnRequest ffn{
+        ffn_residual, ffn_norm, ffn_requests, 1e-6f};
+    std::vector<float> fused_queries(fused_tokens * query_width);
+    std::vector<float> fused_keys(fused_tokens * kv_width);
+    std::vector<float> fused_values(fused_tokens * kv_width);
+    ynix_ai_engine::CpuKvCache fused_reference(1, 8, query_heads, kv_heads, head_dimension);
+    for (std::size_t token = 0; token < fused_tokens; ++token) {
+        for (std::size_t i = 0; i < query_width; ++i)
+            fused_queries[token * query_width + i] = std::sin(static_cast<float>(token * query_width + i) * 0.09f);
+        for (std::size_t i = 0; i < kv_width; ++i) {
+            fused_keys[token * kv_width + i] = std::cos(static_cast<float>(token * kv_width + i) * 0.11f);
+            fused_values[token * kv_width + i] = std::sin(static_cast<float>(token * kv_width + i) * 0.07f);
+        }
+        fused_reference.append(0, token,
+            std::span<const float>(fused_keys).subspan(token * kv_width, kv_width),
+            std::span<const float>(fused_values).subspan(token * kv_width, kv_width));
+    }
+    std::vector<float> expected_fused(fused_tokens * query_width);
+    for (std::size_t token = 0; token < fused_tokens; ++token) {
+        std::vector<float> attended(query_width);
+        fused_reference.attend(0, token,
+            std::span<const float>(fused_queries).subspan(token * query_width, query_width), attended);
+        auto expected = ynix_ai_engine::cpu_matvec(projection, weight_bytes, attended);
+        auto residual = std::span<const float>(ffn_residual).subspan(token * query_width, query_width);
+        for (std::size_t i = 0; i < query_width; ++i) expected[i] += residual[i];
+        auto normalized = expected;
+        ynix_ai_engine::cpu_rms_norm(normalized, ffn_norm, 1e-6f);
+        auto gate = ynix_ai_engine::cpu_matvec(gate_tensor, gate_weights, normalized);
+        auto up = ynix_ai_engine::cpu_matvec(up_tensor, up_weights, normalized);
+        ynix_ai_engine::cpu_silu(gate);
+        for (std::size_t i = 0; i < intermediate_width; ++i) gate[i] *= up[i];
+        const auto down = ynix_ai_engine::cpu_matvec(down_tensor, down_weights, gate);
+        for (std::size_t i = 0; i < query_width; ++i)
+            expected_fused[token * query_width + i] = expected[i] + down[i];
+    }
+    const auto fused = backend->try_attention_output_batch(
+        0, 0, 8, fused_tokens, query_heads, kv_heads, head_dimension,
+        fused_queries, fused_keys, fused_values, projection, weight_bytes, &ffn);
+    require(fused.has_value(), "Vulkan batched attention+MLP path did not execute");
+    require(fused->size() == expected_fused.size(), "Vulkan batched attention+MLP returned the wrong shape");
+    for (std::size_t i = 0; i < expected_fused.size(); ++i)
+        near((*fused)[i], expected_fused[i], 5e-4f,
+             "Vulkan batched attention+MLP differs from the CPU reference");
+    require(backend->queue_submission_count() == 1 && backend->fence_wait_count() == 1,
+            "Vulkan batched attention+MLP must use one queue submission and fence");
 }
 
 void test_vulkan_fused_qkv_attention() {

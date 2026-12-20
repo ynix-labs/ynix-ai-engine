@@ -14,8 +14,8 @@ O indicador visual acompanha o estágio de desenvolvimento; não é um percentua
 |---|---|---|---|
 | **01 · GGUF, memória e tokenizer** | 🟡 **EM ANDAMENTO** | GGUF v2/v3, mapeamento dos pesos e validação estrutural; 69/69 sequências de IDs numa amostra de três tokenizadores. | Cobertura diferencial mais ampla e fechar todos os limites de memória. |
 | **02 · Forward, KV cache e geração** | 🟡 **EM ANDAMENTO** | Qwen3 e Qwen2.5 geram pela CLI; IDs greedy de `Oi` coincidem com a referência até EOS. KV incremental ativo. | Resolver diferenças de distribuição dos logits e ampliar prompts, posições, templates e geração longa. |
-| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | Cadeia completa (até 40 layers), RMSNorm inicial/final e logits na mesma submissão; fixture de 36 layers compara hidden, logits e KV. Um wait/forward e IDs GPU/CPU iguais nos quatro modelos medidos; zero fallback CPU. | Reduzir o grande déficit de prefill frente a `llama-cli`; cobrir formatos e pressão de VRAM. |
-| **04 · Prefill em lote** | 🟠 **EM VALIDAÇÃO** | Lotes de até 128 tokens; fixture de 130 tokens coincide com execução incremental. O shader agora aceita tiles de até quatro linhas de saída e ativações; fixtures com 5 linhas passam. Os Qwen3 0.6B/1.7B preservaram 64 IDs entre tiles 1/2/4. | Não houve ganho consistente com linhas 2/4; tile 1 permanece padrão. Testar contextos próximos de 4.096 e continuar a otimização do kernel. |
+| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | Cadeia de decode completa com uma espera/forward; fixture de 36 layers compara hidden, logits e KV. O prefixo inicial de oito IDs coincidiu entre GPU/CPU nos dois modelos-alvo; um teste de 64 tokens no Qwen3 4B divergiu no 19º ID. | Localizar a divergência em logits/estados por camada; cobrir limites de VRAM. |
+| **04 · Prefill em lote** | 🟠 **EM VALIDAÇÃO** | Fusão de atenção, projeção O e MLP em blocos Vulkan de até 128 tokens; fixture sintético compara três tokens com CPU numa submissão. Seis rodadas por modelo reduziram 109→73 waits (36 layers) e elevaram prefill entre 2× e 3,1× nos quatro modelos testados. Bloco de 129 tokens passou sem fallback. | Otimizar QKV/QK norm/RoPE e medir contextos 512, 1.024 e próximos de 4.096 tokens. |
 | **05 · Testes, referência e documentação** | 🟡 **EM ANDAMENTO** | Build Release e suíte automatizada passaram; comparadores CPU/GPU e scripts diferenciais estão disponíveis. | Localizar divergências por camada, aumentar cobertura de formatos e publicar medições reproduzíveis. |
 | **06 · API e release v1.0** | ⚪ **PENDENTE** | CLI, servidor HTTP e SSE já existem. | Fechar todos os critérios do roadmap e validar instalação, API, streaming e build reproduzível. |
 
@@ -42,7 +42,7 @@ O cálculo da barra é `(109 − 1) ÷ (109 − 1)`. Isso **não** representa a 
 
 ## 🧭 Próximos marcos
 
-1. Atacar as 109 esperas de prefill observadas nos modelos de 36 layers; cinco rodadas pós-fusão confirmam uma espera por forward no decode, mas o throughput segue distante da referência preliminar.
+1. Otimizar GEMV QKV e mover Q/K norm/RoPE para Vulkan; no prefill de 63/84 tokens, a fusão do FFN já reduziu os waits de 109 para 73 nos modelos de 36 layers.
 2. Remover a cópia sombra do KV para a CPU sem perder o fallback híbrido.
 3. Levar embedding e RMSNorm de entrada da atenção para a GPU.
 4. Otimizar o tile 2D experimental do GEMM Q4_K/Q6_K; tile de 2/4 linhas já existe, mas não superou de forma consistente o tile 1.

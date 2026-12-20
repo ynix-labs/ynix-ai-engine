@@ -442,3 +442,20 @@ Repeti seis execuções no build Release atual (tile de tokens 8, uma linha de s
 Uma execução isolada de `llama-cli` da instalação `V:\Dev\llama\bin`, com os mesmos arquivos, texto e oito tokens, reportou 68,6/19,0 tok/s (prompt/geração) no Qwen3 4B e 117,1/26,8 no Qwen2.5 Coder 3B. É somente uma amostra por modelo e os IDs não foram alinhados nessa medição; não prova o cumprimento do alvo de 90%. Ela indica que o prefill é o principal déficit e que o decode também precisa de trabalho. A comparação válida ainda requer rodadas pareadas com carga controlada, mesma sequência de entrada e paridade de IDs até EOS.
 
 Também medi seis execuções por modelo com tile de duas linhas de saída. Medianas aquecidas: Qwen3 4B 8,10 tok/s prefill e 5,63 decode; Qwen2.5 Coder 3B 9,31 e 7,23. Contra tile 1, o prefill subiu cerca de 2,3% e 0,9%, enquanto o decode variou cerca de −0,5% e −0,8%. Como o ganho é pequeno e os testes anteriores em contexto mais longo não mostraram benefício consistente, mantive tile 8×1 como padrão. O build existente foi restaurado à configuração padrão e `ctest` passou com Vulkan ativo e ICD inválido.
+
+### Prefill: atenção, projeção O e MLP em uma submissão — 20/12/2026
+
+O caminho batelado de prefill agora pode executar atenção causal, projeção O, soma residual, RMSNorm, gate/up, SiLU, down e a soma residual do FFN dentro da mesma submissão Vulkan. O GEMV de QKV continua numa submissão anterior; normalização Q/K e RoPE ainda passam pela CPU entre QKV e atenção. A fusão elimina a submissão separada do FFN. Entradas maiores são divididas em blocos de 128, com fallback CPU quando pesos, formato ou memória não permitem a execução Vulkan.
+
+O fixture sintético de três tokens compara a saída completa com CPU dentro da tolerância `5e-4` e exige uma submissão e uma fence. Build Release e `ctest` passaram com Vulkan ativo e com `VK_ICD_FILENAMES` inválido. No prompt de 55 repetições de `teste` (63 tokens no Qwen3 e 84 no Qwen2.5) e oito tokens de saída, seis execuções por modelo, primeira descartada:
+
+| Modelo | Prefill mediana (faixa) | Decode mediana (faixa) | Esperas no prefill | CPU atenção / fallback |
+|---|---:|---:|---:|---:|
+| Qwen3 0.6B Q4_K_M | 133,35 (126,84–135,15) tok/s | 24,46 (23,80–25,24) tok/s | 57 | 0 / 0 |
+| Qwen3 1.7B Q4_K_M | 52,15 (52,02–52,78) tok/s | 11,91 (11,72–12,17) tok/s | 57 | 0 / 0 |
+| Huihui Qwen3 4B Q4_K_M | 21,64 (21,59–21,76) tok/s | 5,78 (5,76–5,80) tok/s | 73 | 0 / 0 |
+| Qwen2.5 Coder 3B Q4_K_M | 28,89 (28,53–29,04) tok/s | 7,30 (7,25–7,38) tok/s | 73 | 0 / 0 |
+
+Os IDs greedy se repetiram nas seis execuções. Nos dois modelos de 36 layers, as esperas do prefill caíram de 109 para 73; nos Qwen3 de 28 layers, de 85 para 57. A mediana do prefill aumentou 2,7× no Qwen3 4B e 3,1× no Qwen2.5 Coder contra a série de seis rodadas tile 8×1 anterior; os ganhos nos Qwen3 0.6B/1.7B foram aproximadamente 2,0×/2,6× contra duas amostras aquecidas anteriores. A carga do computador não foi isolada.
+
+Após a mudança, os oito IDs iniciais do prompt longo coincidiram entre GPU e CPU estritamente sem Vulkan nos dois modelos-alvo. Um teste posterior de 64 tokens no Huihui Qwen3 4B coincidiu nos primeiros 18 IDs e divergiu no 19º; isso revela que a coincidência curta não comprova paridade em geração longa. A rodada longa não foi feita ainda para o Qwen2.5 Coder. O limite Vulkan de cache de 1 MiB preservou os oito IDs iniciais. Uma entrada de 129 tokens atravessou dois blocos no Qwen3 4B, concluiu sem tokens de atenção CPU nem fallback e usou o caminho fundido nos dois blocos. Os contextos 512, 1.024 e próximos de 4.096 tokens continuam sem benchmark pós-mudança. O QKV e o RoPE ainda passam pelo host, e a taxa continua abaixo da referência preliminar `llama-cli`; a meta de 90% permanece aberta. A divergência longa precisa ser localizada em logits/estados por camada antes de considerar a validação de precisão concluída.
