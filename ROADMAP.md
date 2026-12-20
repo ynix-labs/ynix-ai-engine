@@ -118,3 +118,5 @@ Trabalhar só no Qwen3 0.6B Q4_K_M até o throughput da Ynix se aproximar ou sup
 **Experimentos seguintes descartados:** Qwen3 0.6B/512 com Q4_K emparelhado marcou 127,10 tok/s em tile 16 contra 138,24 no tile 8. Tile 2 de linhas com LDS para ativação ficou em 105,09 tok/s e 53 VGPR/8 KiB LDS. A tentativa com arrays por lane caiu a 121,48 tok/s e 59 VGPR. Essas formas de tiling não são eficientes; mantida a variante Q4_K do commit `395186c`, com 8 tokens, 64 invocações e uma linha. CTest passou.
 
 **Shuffle Q4_K descartado:** broadcast dos parâmetros de quantização por subgroup no RX 580 mediu 127,81 tok/s contra 137,16 da base no Qwen3 0.6B/512. Build/pipeline/CTest funcionaram, mas o custo do shuffle excedeu a economia de loads. Removido; mantida a variante anterior.
+
+**Falha numérica em layout Q4_K vetorial:** dois bytes contíguos por lane mediram 97,62 tok/s e divergiram do llama.cpp no segundo token, embora o CTest sintético passasse. Revertido. O próximo gate de kernel exige geração exata em prompt real contra llama.cpp, além dos fixtures.
