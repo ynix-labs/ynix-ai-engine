@@ -587,3 +587,7 @@ No Release `build-gcc` tile 8×1, Qwen3 4B Q4_K_M, prompt `teste` repetido 3.991
 ### Estatísticas do GEMV quantizado no driver AMD — 20/12/2026
 
 O driver expõe `VK_AMD_shader_info`. A engine consulta estatísticas do pipeline GEMV quantizado no benchmark sem alterar os kernels. No Release tile 8×1, o driver retornou **36 VGPR, 36 SGPR, 4.096 bytes LDS, zero scratch** e workgroup 128×1×1. Isso confirma que esse pipeline não usa memória scratch; a próxima comparação deve medir tiles/layouts e submissões no mesmo protocolo.
+
+### Tile 16×1 no GEMV — experimento rejeitado — 20/12/2026
+
+No Qwen3 4B, prompt efetivo de 512 tokens e oito tokens greedy, seis execuções no Release tile 8×1 (primeira separada) deram prefill aquecido **23,28 tok/s (23,04–23,68)** e decode **6,53 (6,20–6,68)**. O tile 16×1, compilado pelo script e medido no mesmo diretório `build-gcc`, subiu o prefill para **25,18 (24,82–25,40)** (+8,2%), mas baixou decode para **4,89 (4,84–4,97)** (−25,1%). Ambos ficaram em 145 esperas de prefill e repetiram a resposta textual greedy. O profiler reportou 52 VGPR e 8.192 bytes LDS para 16×1, contra 36 VGPR e 4.096 bytes no 8×1; scratch permaneceu zero. Rejeitei o tile global e restaurei 8×1. O resultado sugere testar tile prefill independente do tile decode, com validação de paridade por IDs.

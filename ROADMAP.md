@@ -94,3 +94,5 @@ Cada marco estável será publicado em commits no repositório público `ynix-la
 [← README do projeto](README.md) · [Índice da documentação](docs/README.md) · [Compatibilidade de modelos](docs/MODEL_COMPATIBILITY.md) · [Validação numérica](docs/NUMERICAL_VALIDATION.md) · [Desempenho](docs/PERFORMANCE_STATUS.md)
 
 **Estatísticas do GEMV (20/12/2026):** o driver AMD expõe `VK_AMD_shader_info`; no Release tile 8×1 o pipeline quantizado reporta 36 VGPR, 36 SGPR, 4.096 bytes LDS, zero scratch e workgroup 128×1×1. A consulta é opcional e não muda o caminho dos kernels. Isso permite medir os layouts seguintes no driver real.
+
+**Experimento tile 16×1 (20/12/2026):** no Qwen3 4B/512, prefill aquecido passou de 23,28 para 25,18 tok/s (+8,2%), enquanto decode caiu de 6,53 para 4,89 (−25,1%). Os waits permaneceram 145; os recursos subiram de 36 VGPR/4 KiB LDS para 52 VGPR/8 KiB. O tile foi rejeitado e 8×1 restaurado. Uma configuração separada para prefill é candidata, condicionada a paridade greedy e testes nos dois modelos-alvo.
