@@ -196,9 +196,37 @@ void main() {
     }
 
     float sum = 0.0;
-    for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
-        float weight = matrix_value(row_offset, i, parameters.quant_type);
-        sum += weight * input_values[token_index * input_stride + i];
+    if (parameters.quant_type == 12u) {
+        // A Q4_K byte stores two values from adjacent 32-value groups. Let
+        // each lane decode both nibbles together, sharing the packed-byte and
+        // block-scale loads instead of visiting each value independently.
+        uint lane_pair = gl_LocalInvocationID.x >> 5u;
+        uint lane_value = gl_LocalInvocationID.x & 31u;
+        uint block_count = parameters.input_width >> 8u;
+        for (uint block_index = 0u; block_index < block_count; ++block_index) {
+            uint block = row_offset + block_index * 144u;
+            uint group = lane_pair * 2u;
+            uint scale0;
+            uint minimum0;
+            uint scale1;
+            uint minimum1;
+            q4_scale_min(block, group, scale0, minimum0);
+            q4_scale_min(block, group + 1u, scale1, minimum1);
+            uint packed = load_byte(block + 16u + lane_pair * 32u + lane_value);
+            float d = load_half(block);
+            float dmin = load_half(block + 2u);
+            float weight0 = d * float(scale0 * (packed & 0x0fu)) - dmin * float(minimum0);
+            float weight1 = d * float(scale1 * (packed >> 4u)) - dmin * float(minimum1);
+            uint input_base = token_index * input_stride + block_index * 256u +
+                              lane_pair * 64u + lane_value;
+            sum += weight0 * input_values[input_base] +
+                   weight1 * input_values[input_base + 32u];
+        }
+    } else {
+        for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
+            float weight = matrix_value(row_offset, i, parameters.quant_type);
+            sum += weight * input_values[token_index * input_stride + i];
+        }
     }
 
     partial_sums[0][0][gl_LocalInvocationID.x] = sum;

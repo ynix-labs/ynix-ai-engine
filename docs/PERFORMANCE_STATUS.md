@@ -503,3 +503,21 @@ As medianas anteriores de prefill eram 21,70 e 29,00 tok/s, com 73 esperas; os g
 Repeti o benchmark no mesmo executável Release `build-gcc`, com prompt de 55 repetições de `teste`, oito tokens de saída e seis rodadas por modelo (a primeira é aquecimento e fica separada). Nas cinco aquecidas, Qwen3 4B mediu prefill mediano de **28,77 (28,36–28,96) tok/s** e decode de **5,64 (5,51–5,67) tok/s**; Qwen2.5 Coder 3B mediu **37,97 (37,75–38,13)** e **7,28 (7,17–7,34) tok/s**. O contador mostrou 37 esperas de prefill e uma espera para cada um dos sete forwards de decode; zero tokens de atenção CPU e zero fallback. Os oito IDs repetiram em todas as rodadas.
 
 Havia processos ChatGPT e Codex ativos. Numa amostra separada de três segundos após o benchmark, esses processos acumularam 0,47 segundos de CPU e ocupavam cerca de 1,1 GiB de memória residente combinada. Não medi uso de GPU nem atividade do sistema durante cada rodada; a observação confirma carga concorrente, mas não permite atribuir a ela a diferença de throughput.
+
+### GEMV Q4_K decodifica os dois nibbles do byte em conjunto — 20/12/2026
+
+No caminho de um token, cada lane agora compartilha a leitura do byte Q4_K e dos metadados do bloco para acumular os dois nibbles adjacentes. O caminho batelado de prefill e os GEMVs Q5_K, Q6_K, Q8_0, F16 e BF16 continuam com o shader anterior. O SPIR-V embutido foi regenerado com tile de tokens 8 e tile de linhas 1.
+
+Comparei baseline e variante no mesmo executável Release `build-gcc`, seis rodadas por configuração/modelo, primeira descartada, prompt de 55 repetições de `teste` e oito tokens. As medianas/faixas de decode foram:
+
+| Modelo Q4_K_M | Baseline | Q4 pareado | Variação observada |
+|---|---:|---:|---:|
+| Qwen3 0.6B | 24,06 (23,68–24,35) | 25,53 (24,92–26,24) tok/s | +6% |
+| Qwen3 1.7B | 12,14 (11,80–12,21) | 14,35 (14,28–14,58) tok/s | +18% |
+| Huihui Qwen3 4B | 5,81 (5,79–5,86) | 7,08 (6,98–7,11) tok/s | +22% |
+| Qwen2.5 Coder 3B | 7,39 (7,39–7,48) | 9,53 (9,51–9,59) tok/s | +29% |
+| Huihui Qwen3.5 4B | 4,15 (4,14–4,18) | 5,12 (5,07–5,15) tok/s | +23% |
+
+Uma comparação alternada adicional do Qwen3 4B/Qwen2.5, para reduzir o efeito de carga do sistema, confirmou medianas de 5,82/7,41 tok/s no original e 7,08/9,53 na variante. Os IDs do benchmark repetiram em todas as seis rodadas. O comparador de geração com `llama.cpp` confirmou paridade até EOS para Qwen3 4B (9 IDs, EOS `151645`) e Qwen2.5 Coder (11 IDs, EOS `151645`); Qwen3.5 coincidiu nos primeiros 16 IDs, sem atingir EOS. CTest passou com Vulkan ativo e com ICD inválido; o contador de fallback ficou em zero.
+
+A medida de prefill variou substancialmente entre sessões e não é atribuída a essa alteração, que só muda o ramo de um token. O ganho ainda precisa ser medido em Qwen2 adicional, quantizações Q5_K/Q6_K/Q8_0/F16/BF16, contextos longos e comparação pareada de logits. O alvo de 90% do `llama.cpp` segue distante.

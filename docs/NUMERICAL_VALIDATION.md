@@ -198,3 +198,7 @@ A igualdade dos IDs gerados em um prompt curto não aprova o forward completo ne
 ## 🔗 Navegação
 
 [CLI e comparadores](CLI.md) · [Compatibilidade de modelos](MODEL_COMPATIBILITY.md) · [Desempenho](PERFORMANCE_STATUS.md) · [Roadmap](../ROADMAP.md) · [Índice](README.md)
+
+## GEMV Vulkan Q4_K pareado
+
+No caminho de decode de um token, cada lane processa os nibbles baixo/alto de um byte Q4_K em conjunto e compartilha leitura dos fatores de bloco. A implementação não altera a rota de prefill nem os formatos Q5_K, Q6_K, Q8_0, F16 e BF16. Em cinco modelos Q4_K_M (Qwen3 0.6B/1.7B/4B, Qwen2.5 Coder 3B e Qwen3.5 4B), as cinco rodadas aquecidas mostraram ganhos de decode entre 6% e 29%, sem fallback CPU. A comparação com a referência confirmou IDs até EOS nos dois modelos-alvo Qwen3 4B e Qwen2.5; para Qwen3.5, os 16 IDs testados coincidiram, sem chegar a EOS. Isso não valida logits completos nem estabilidade em contexto longo, que continuam pendentes.
