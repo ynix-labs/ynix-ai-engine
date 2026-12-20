@@ -529,3 +529,7 @@ O ramo de um token agora lê cada byte Q5_K uma vez e combina os dois nibbles co
 ### GEMV Q6_K decodifica grupos adjacentes em conjunto — 20/12/2026
 
 O caminho de um token pareia grupos Q6_K adjacentes: lê os dois bytes `ql` correspondentes e compartilha o byte `qh` com seus campos de dois bits, escalas assinadas e fator do bloco. No `Qwen_Qwen3-4B-Instruct-2507-Q6_K.gguf`, seis rodadas com a primeira descartada mediram mediana/faixa de decode de **6,09 (6,06–6,20)** tok/s no baseline e **8,73 (8,72–8,77)** tok/s na variante (+43%). IDs repetíveis, zero fallback e comparação greedy coincidente nos sete IDs até EOS `151645`. CTest passou com Vulkan ativo e ICD inválido. O fixture Q6 usa tolerância absoluta `0,002` para a ordem de soma F32 pareada; o maior erro observado foi `0,00122` num resultado de magnitude `3959,87` (erro relativo aproximado `3,1e-7`). Outras arquiteturas, contextos longos e logits alinhados continuam pendentes.
+
+### Cobertura Qwen3 4B Q8_0 — 20/12/2026
+
+No Qwen3 4B Q8_0, sem alteração do kernel Q8, seis rodadas no Release `build-gcc` (primeira descartada) mediram decode mediano de **9,23 (9,16–9,27) tok/s** e prefill de **30,86 (30,73–31,26) tok/s**, com zero fallback CPU e IDs repetidos. `scripts/compare_reference_generation.ps1` confirmou sete IDs greedy iguais e EOS `151645` contra `llama.cpp` Vulkan. Isso comprova a configuração testada, não todos os Q8 nem paridade de logits. O GEMV Q8 continua sem otimização pareada.
