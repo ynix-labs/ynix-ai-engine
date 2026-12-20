@@ -536,7 +536,72 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
     if (position >= config_.context_length) throw std::out_of_range("posicao excede contexto configurado");
     auto hidden = cpu_embedding(tensor("token_embd.weight"),
                                 model_.tensor_data(tensor("token_embd.weight")), token_id);
-    for (std::size_t layer = 0; layer < config_.layer_count; ++layer) {
+    for (std::size_t layer = 0; layer < config_.layer_count;) {
+        if (config_.architecture != "qwen35" && vulkan_ && gpu_attention_preferred_ &&
+            layer + 1 < config_.layer_count) {
+            std::array<VulkanDecodeLayerRequest, 2> requests{};
+            std::array<std::vector<float>, 2> attention_norms;
+            std::array<std::vector<float>, 2> q_norms;
+            std::array<std::vector<float>, 2> k_norms;
+            std::array<std::vector<float>, 2> q_biases;
+            std::array<std::vector<float>, 2> k_biases;
+            std::array<std::vector<float>, 2> v_biases;
+            std::array<std::vector<float>, 2> ffn_norms;
+            const auto first_residual = hidden;
+            auto first_normalized = hidden;
+            for (std::size_t slot = 0; slot < requests.size(); ++slot) {
+                const auto current_layer = layer + slot;
+                const auto prefix = "blk." + std::to_string(current_layer) + ".";
+                attention_norms[slot] = vector(prefix + "attn_norm.weight");
+                ffn_norms[slot] = vector(prefix + "ffn_norm.weight");
+                if (config_.architecture == "qwen3") {
+                    q_norms[slot] = vector(prefix + "attn_q_norm.weight");
+                    k_norms[slot] = vector(prefix + "attn_k_norm.weight");
+                }
+                if (has_tensor(prefix + "attn_q.bias")) q_biases[slot] = vector(prefix + "attn_q.bias");
+                if (has_tensor(prefix + "attn_k.bias")) k_biases[slot] = vector(prefix + "attn_k.bias");
+                if (has_tensor(prefix + "attn_v.bias")) v_biases[slot] = vector(prefix + "attn_v.bias");
+                auto& request = requests[slot];
+                request.layer = current_layer;
+                if (slot == 1) request.attention_norm = attention_norms[slot];
+                request.q_norm = q_norms[slot];
+                request.k_norm = k_norms[slot];
+                request.q_bias = q_biases[slot];
+                request.k_bias = k_biases[slot];
+                request.v_bias = v_biases[slot];
+                request.ffn_norm = ffn_norms[slot];
+                for (std::size_t projection = 0; projection < request.qkv_projections.size(); ++projection) {
+                    const auto name = prefix + (projection == 0 ? "attn_q.weight" :
+                                                projection == 1 ? "attn_k.weight" : "attn_v.weight");
+                    const auto& item = tensor(name);
+                    request.qkv_projections[projection] = {&item, model_.tensor_data(item)};
+                }
+                const auto& output_projection = tensor(prefix + "attn_output.weight");
+                request.output_projection = &output_projection;
+                request.output_weights = model_.tensor_data(output_projection);
+                for (std::size_t projection = 0; projection < request.ffn_projections.size(); ++projection) {
+                    const auto name = prefix + (projection == 0 ? "ffn_gate.weight" :
+                                                projection == 1 ? "ffn_up.weight" : "ffn_down.weight");
+                    const auto& item = tensor(name);
+                    request.ffn_projections[projection] = {&item, model_.tensor_data(item)};
+                }
+            }
+            cpu_rms_norm(first_normalized, attention_norms[0], config_.rms_norm_epsilon);
+            if (auto result = vulkan_->try_qwen_decode_pair(
+                    position, gpu_attention_context_capacity_, config_.query_heads, config_.kv_heads,
+                    config_.head_dimension, config_.rms_norm_epsilon, config_.rope_frequency_base,
+                    first_normalized, first_residual, requests)) {
+                kv_cache_.append(layer, position, result->keys[0], result->values[0]);
+                kv_cache_.append(layer + 1, position, result->keys[1], result->values[1]);
+                hidden = std::move(result->output);
+                ++gpu_batch_submissions_;
+                gpu_fused_mlp_submissions_ += 2;
+                gpu_attention_batches_ += 2;
+                gpu_attention_tokens_ += 2;
+                layer += 2;
+                continue;
+            }
+        }
         const auto prefix = "blk." + std::to_string(layer) + ".";
         const auto residual = hidden;
         auto normalized = hidden;
@@ -565,6 +630,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
             auto down = matvec(prefix + "ffn_down.weight", gate);
             if (down.size() != ffn_residual.size()) throw std::runtime_error("saida MLP com largura inesperada");
             for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = ffn_residual[i] + down[i];
+            ++layer;
             continue;
         }
 
@@ -609,6 +675,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
                 ++gpu_attention_batches_;
                 ++gpu_attention_tokens_;
                 ++gpu_fused_mlp_submissions_;
+                ++layer;
                 continue;
             }
         }
@@ -669,6 +736,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
         auto down = matvec_swiglu_down(prefix, normalized);
         if (down.size() != ffn_residual.size()) throw std::runtime_error("saida MLP com largura inesperada");
         for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = ffn_residual[i] + down[i];
+        ++layer;
     }
 
     if (!calculate_logits) return {};

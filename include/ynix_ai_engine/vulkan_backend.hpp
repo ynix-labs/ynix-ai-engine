@@ -29,6 +29,27 @@ struct VulkanFfnRequest {
     std::array<VulkanMatVecRequest, 3> projections;
 };
 
+struct VulkanDecodeLayerRequest {
+    std::size_t layer{};
+    std::array<VulkanMatVecRequest, 3> qkv_projections{};
+    std::span<const float> attention_norm;
+    std::span<const float> q_norm;
+    std::span<const float> k_norm;
+    std::span<const float> q_bias;
+    std::span<const float> k_bias;
+    std::span<const float> v_bias;
+    const TensorInfo* output_projection{};
+    std::span<const std::byte> output_weights;
+    std::span<const float> ffn_norm;
+    std::array<VulkanMatVecRequest, 3> ffn_projections{};
+};
+
+struct VulkanDecodePairResult {
+    std::vector<float> output;
+    std::array<std::vector<float>, 2> keys;
+    std::array<std::vector<float>, 2> values;
+};
+
 class VulkanBackend {
 public:
     // A zero budget selects 75% of currently available device-local budget for cached weights.
@@ -90,6 +111,15 @@ public:
         std::span<const float> q_bias, std::span<const float> k_bias, std::span<const float> v_bias,
         const TensorInfo& output_projection, std::span<const std::byte> output_weights,
         const VulkanFfnRequest* ffn = nullptr);
+
+    // Keeps the hidden state device-local between two consecutive Qwen2/Qwen3
+    // decode layers, then reads back the final state and both KV shadow entries.
+    std::optional<VulkanDecodePairResult> try_qwen_decode_pair(
+        std::size_t position, std::size_t max_context,
+        std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
+        float rms_norm_epsilon, float rope_frequency_base,
+        std::span<const float> first_normalized, std::span<const float> first_residual,
+        const std::array<VulkanDecodeLayerRequest, 2>& layers);
 
     // Runs gate/up projections, SwiGLU activation, and down for one or more token rows
     // in a single queue submission.

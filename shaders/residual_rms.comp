@@ -4,6 +4,7 @@ layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer AttentionBuffer { float attention[]; };
 layout(set = 0, binding = 1, std430) readonly buffer HostValuesBuffer { float host_values[]; };
 layout(set = 0, binding = 2, std430) buffer OutputBuffer { float output_values[]; };
+layout(set = 0, binding = 3, std430) readonly buffer DeviceResidualBuffer { float device_residual[]; };
 layout(push_constant) uniform Parameters {
     uint hidden_width;
     uint residual_offset;
@@ -32,6 +33,26 @@ void main() {
         barrier();
         for (uint i = lane; i < parameters.hidden_width; i += 128u) {
             float value = attention[i] + host_values[parameters.residual_offset + i];
+            output_values[i] = value;
+            output_values[parameters.hidden_width + i] =
+                value * inverse_rms * host_values[parameters.norm_offset + i];
+        }
+        return;
+    }
+
+    if (parameters.mode == 2u) {
+        if (lane == 0u) {
+            precise float sum_squares = 0.0;
+            for (uint i = 0u; i < parameters.hidden_width; ++i) {
+                precise float value = attention[i] + device_residual[parameters.residual_offset + i];
+                sum_squares = sum_squares + value * value;
+            }
+            float epsilon = uintBitsToFloat(parameters.epsilon_bits);
+            inverse_rms = 1.0 / sqrt(sum_squares / float(parameters.hidden_width) + epsilon);
+        }
+        barrier();
+        for (uint i = lane; i < parameters.hidden_width; i += 128u) {
+            float value = attention[i] + device_residual[parameters.residual_offset + i];
             output_values[i] = value;
             output_values[parameters.hidden_width + i] =
                 value * inverse_rms * host_values[parameters.norm_offset + i];
