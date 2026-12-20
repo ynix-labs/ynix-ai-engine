@@ -260,6 +260,10 @@ std::size_t QwenRuntime::gpu_peak_device_local_allocation_bytes() const noexcept
     return vulkan_ ? vulkan_->peak_device_local_allocation_bytes() : 0;
 }
 
+std::optional<VulkanComputeShaderStatistics> QwenRuntime::gpu_quantized_shader_statistics() const noexcept {
+    return vulkan_ ? vulkan_->quantized_gemv_shader_statistics() : std::nullopt;
+}
+
 const TensorInfo& QwenRuntime::tensor(const std::string& name) const {
     const auto found = tensors_.find(name);
     if (found == tensors_.end()) throw std::runtime_error("tensor GGUF ausente: " + name);

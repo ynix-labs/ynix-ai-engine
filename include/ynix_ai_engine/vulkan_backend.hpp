@@ -53,6 +53,14 @@ struct VulkanDecodeChainResult {
     std::vector<std::vector<float>> layer_outputs;
 };
 
+struct VulkanComputeShaderStatistics {
+    std::uint32_t vgprs{};
+    std::uint32_t sgprs{};
+    std::size_t lds_bytes{};
+    std::size_t scratch_bytes{};
+    std::array<std::uint32_t, 3> workgroup_size{};
+};
+
 class VulkanBackend {
 public:
     // A zero budget selects 75% of currently available device-local budget for cached weights.
@@ -67,6 +75,7 @@ public:
     std::size_t device_local_memory_usage_bytes() const noexcept;
     std::size_t available_device_local_memory_bytes() const noexcept;
     bool memory_budget_extension_supported() const noexcept;
+    std::optional<VulkanComputeShaderStatistics> quantized_gemv_shader_statistics() const noexcept;
     std::size_t weight_cache_budget_bytes() const noexcept;
     std::size_t cached_weight_bytes() const noexcept;
     std::size_t peak_device_local_allocation_bytes() const noexcept;

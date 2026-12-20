@@ -105,6 +105,7 @@ struct VulkanBackend::Impl {
     std::size_t local_memory_usage{};
     std::size_t available_local_memory{};
     bool memory_budget_supported{};
+    bool shader_info_supported{};
     std::size_t configured_weight_budget{};
     std::size_t effective_weight_budget{};
     std::size_t resident_weight_bytes{};
@@ -145,6 +146,18 @@ struct VulkanBackend::Impl {
                  "vkEnumerateDeviceExtensionProperties");
         return std::any_of(extensions.begin(), extensions.end(), [](const auto& extension) {
             return std::strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
+        });
+    }
+
+    bool supports_shader_info(VkPhysicalDevice candidate) const {
+        std::uint32_t count = 0;
+        check_vk(vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, nullptr),
+                 "vkEnumerateDeviceExtensionProperties");
+        std::vector<VkExtensionProperties> extensions(count);
+        check_vk(vkEnumerateDeviceExtensionProperties(candidate, nullptr, &count, extensions.data()),
+                 "vkEnumerateDeviceExtensionProperties");
+        return std::any_of(extensions.begin(), extensions.end(), [](const auto& extension) {
+            return std::strcmp(extension.extensionName, VK_AMD_SHADER_INFO_EXTENSION_NAME) == 0;
         });
     }
 
@@ -216,6 +229,7 @@ struct VulkanBackend::Impl {
                 queue_family = family;
                 properties = candidate_properties;
                 memory_budget_supported = supports_memory_budget(candidate);
+                shader_info_supported = supports_shader_info(candidate);
             }
         }
         if (physical_device == VK_NULL_HANDLE) throw std::runtime_error("Vulkan nao encontrou fila compute");
@@ -230,11 +244,12 @@ struct VulkanBackend::Impl {
         VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         device_info.queueCreateInfoCount = 1;
         device_info.pQueueCreateInfos = &queue_info;
-        const char* enabled_extensions[] = {VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
-        if (memory_budget_supported) {
-            device_info.enabledExtensionCount = 1;
-            device_info.ppEnabledExtensionNames = enabled_extensions;
-        }
+        std::array<const char*, 2> enabled_extensions{};
+        std::uint32_t enabled_extension_count = 0;
+        if (memory_budget_supported) enabled_extensions[enabled_extension_count++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+        if (shader_info_supported) enabled_extensions[enabled_extension_count++] = VK_AMD_SHADER_INFO_EXTENSION_NAME;
+        device_info.enabledExtensionCount = enabled_extension_count;
+        device_info.ppEnabledExtensionNames = enabled_extensions.data();
         check_vk(vkCreateDevice(physical_device, &device_info, nullptr, &device), "vkCreateDevice");
         volkLoadDevice(device);
         refresh_memory_budget();
@@ -3374,6 +3389,22 @@ std::size_t VulkanBackend::device_local_memory_budget_bytes() const noexcept { r
 std::size_t VulkanBackend::device_local_memory_usage_bytes() const noexcept { return impl_->local_memory_usage; }
 std::size_t VulkanBackend::available_device_local_memory_bytes() const noexcept { return impl_->available_local_memory; }
 bool VulkanBackend::memory_budget_extension_supported() const noexcept { return impl_->memory_budget_supported; }
+std::optional<VulkanComputeShaderStatistics> VulkanBackend::quantized_gemv_shader_statistics() const noexcept {
+    if (!impl_->shader_info_supported || !vkGetShaderInfoAMD || impl_->pipeline == VK_NULL_HANDLE)
+        return std::nullopt;
+    VkShaderStatisticsInfoAMD statistics{};
+    std::size_t size = sizeof(statistics);
+    if (vkGetShaderInfoAMD(impl_->device, impl_->pipeline, VK_SHADER_STAGE_COMPUTE_BIT,
+                           VK_SHADER_INFO_TYPE_STATISTICS_AMD, &size, &statistics) != VK_SUCCESS ||
+        size < sizeof(statistics)) return std::nullopt;
+    return VulkanComputeShaderStatistics{
+        statistics.resourceUsage.numUsedVgprs,
+        statistics.resourceUsage.numUsedSgprs,
+        statistics.resourceUsage.ldsUsageSizeInBytes,
+        statistics.resourceUsage.scratchMemUsageInBytes,
+        {statistics.computeWorkGroupSize[0], statistics.computeWorkGroupSize[1],
+         statistics.computeWorkGroupSize[2]}};
+}
 std::size_t VulkanBackend::weight_cache_budget_bytes() const noexcept { return impl_->effective_weight_budget; }
 std::size_t VulkanBackend::cached_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
 std::size_t VulkanBackend::peak_device_local_allocation_bytes() const noexcept { return impl_->peak_device_local_bytes; }

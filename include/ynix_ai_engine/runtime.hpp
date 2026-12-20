@@ -9,6 +9,7 @@
 #include <functional>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <random>
 #include <span>
@@ -109,6 +110,7 @@ public:
     bool vulkan_available() const noexcept { return static_cast<bool>(vulkan_); }
     std::size_t gpu_cached_weight_bytes() const noexcept;
     std::size_t gpu_peak_device_local_allocation_bytes() const noexcept;
+    std::optional<VulkanComputeShaderStatistics> gpu_quantized_shader_statistics() const noexcept;
     GenerationResult generate(const std::vector<ChatMessage>& messages,
                               const GenerationOptions& options = {},
                               const std::function<void(std::string_view)>& on_token = {});

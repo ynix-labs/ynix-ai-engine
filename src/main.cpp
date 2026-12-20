@@ -405,6 +405,12 @@ int run(int argc, char** argv) {
                           << "Vulkan peak device-local allocations: "
                           << static_cast<double>(runtime.gpu_peak_device_local_allocation_bytes()) / mebibyte
                           << " MiB (engine allocations only; excludes other GPU processes)\n";
+                if (const auto stats = runtime.gpu_quantized_shader_statistics())
+                    std::cout << "Quantized GEMV shader: " << stats->vgprs << " VGPR, "
+                              << stats->sgprs << " SGPR, " << stats->lds_bytes << " LDS bytes, "
+                              << stats->scratch_bytes << " scratch bytes; workgroup "
+                              << stats->workgroup_size[0] << 'x' << stats->workgroup_size[1] << 'x'
+                              << stats->workgroup_size[2] << "\n";
             } else {
                 std::cout << "Vulkan device-local allocation metrics unavailable (backend not initialized).\n";
             }

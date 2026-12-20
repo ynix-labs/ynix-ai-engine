@@ -92,3 +92,5 @@ Cada marco estável será publicado em commits no repositório público `ynix-la
 ## 🔗 Navegação
 
 [← README do projeto](README.md) · [Índice da documentação](docs/README.md) · [Compatibilidade de modelos](docs/MODEL_COMPATIBILITY.md) · [Validação numérica](docs/NUMERICAL_VALIDATION.md) · [Desempenho](docs/PERFORMANCE_STATUS.md)
+
+**Estatísticas do GEMV (20/12/2026):** o driver AMD expõe `VK_AMD_shader_info`; no Release tile 8×1 o pipeline quantizado reporta 36 VGPR, 36 SGPR, 4.096 bytes LDS, zero scratch e workgroup 128×1×1. A consulta é opcional e não muda o caminho dos kernels. Isso permite medir os layouts seguintes no driver real.
