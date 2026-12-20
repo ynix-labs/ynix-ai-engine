@@ -128,6 +128,7 @@ struct VulkanBackend::Impl {
     bool pending_weight_copies{};
     Buffer staging;
     Buffer input;
+    Buffer qkv_input_device;
     std::array<Buffer, 39> chain_inputs;
     Buffer output;
     Buffer pair_output;
@@ -543,6 +544,7 @@ struct VulkanBackend::Impl {
         }
         destroy_buffer(staging);
         destroy_buffer(input);
+        destroy_buffer(qkv_input_device);
         for (auto& buffer : chain_inputs) destroy_buffer(buffer);
         destroy_buffer(output);
         destroy_buffer(pair_output);
@@ -647,10 +649,11 @@ struct VulkanBackend::Impl {
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
     }
 
-    void ensure_device_buffer(Buffer& buffer, VkDeviceSize needed) {
+    void ensure_device_buffer(Buffer& buffer, VkDeviceSize needed,
+                              VkBufferUsageFlags additional_usage = 0) {
         if (buffer.size >= needed) return;
         destroy_buffer(buffer);
-        buffer = create_buffer(needed, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        buffer = create_buffer(needed, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | additional_usage,
                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
     }
 
@@ -2144,8 +2147,12 @@ struct VulkanBackend::Impl {
             const auto output_count = output_rows * token_count;
             const auto result_values = output_count + 2 * kv_width * token_count;
             const auto result_bytes = result_values * sizeof(float);
+            const bool batched = token_count > 1;
             ensure_host_buffer(input, host_input_bytes);
             ensure_host_buffer(output, result_bytes);
+            if (batched)
+                ensure_device_buffer(qkv_input_device, host_input_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            Buffer& shader_input = batched ? qkv_input_device : input;
             const auto qkv_workspace_bytes = ffn ? std::max(qkv_bytes, 2 * output_count * sizeof(float)) : qkv_bytes;
             const auto temporary_bytes = ffn ? std::max(qkv_bytes, 2 * intermediate_width * token_count * sizeof(float)) : qkv_bytes;
             ensure_device_buffer(qkv_workspace, qkv_workspace_bytes);
@@ -2158,7 +2165,7 @@ struct VulkanBackend::Impl {
                 const auto& item = work[index];
                 const VkDescriptorBufferInfo descriptors[3]{
                     {weight_buffers_for_work[index]->handle, 0, item.rows * item.row_bytes},
-                    {input.handle, 0, normalized_bytes},
+                    {shader_input.handle, 0, normalized_bytes},
                     {qkv_workspace.handle, 0, qkv_bytes}};
                 VkWriteDescriptorSet writes[3]{};
                 for (std::uint32_t binding = 0; binding < 3; ++binding) {
@@ -2173,7 +2180,7 @@ struct VulkanBackend::Impl {
             }
             const VkDescriptorBufferInfo transform_descriptors[3]{
                 {qkv_workspace.handle, 0, qkv_bytes},
-                {input.handle, 0, host_input_bytes},
+                {shader_input.handle, 0, host_input_bytes},
                 {temporary.handle, 0, qkv_bytes}};
             VkWriteDescriptorSet transform_writes[3]{};
             for (std::uint32_t binding = 0; binding < 3; ++binding) {
@@ -2246,9 +2253,9 @@ struct VulkanBackend::Impl {
 
                 const VkDescriptorBufferInfo residual_descriptors[4]{
                     {temporary.handle, 0, hidden_bytes},
-                    {input.handle, 0, host_input_bytes},
+                    {shader_input.handle, 0, host_input_bytes},
                     {qkv_workspace.handle, 0, 2 * hidden_bytes},
-                    {input.handle, 0, host_input_bytes}};
+                    {shader_input.handle, 0, host_input_bytes}};
                 VkWriteDescriptorSet residual_writes[4]{};
                 for (std::uint32_t binding = 0; binding < 4; ++binding) {
                     residual_writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -2261,7 +2268,7 @@ struct VulkanBackend::Impl {
                 vkUpdateDescriptorSets(device, 4, residual_writes, 0, nullptr);
                 const VkDescriptorBufferInfo activation_descriptors[3]{
                     {temporary.handle, 0, intermediate_workspace_bytes},
-                    {input.handle, 0, normalized_bytes}, {output.handle, 0, result_bytes}};
+                    {shader_input.handle, 0, normalized_bytes}, {output.handle, 0, result_bytes}};
                 VkWriteDescriptorSet activation_writes[3]{};
                 for (std::uint32_t binding = 0; binding < 3; ++binding) {
                     activation_writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -2293,15 +2300,30 @@ struct VulkanBackend::Impl {
             record_weight_upload_barrier();
             VkBufferMemoryBarrier host_input_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
             host_input_barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
-            host_input_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            host_input_barrier.dstAccessMask = batched ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT;
             host_input_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             host_input_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             host_input_barrier.buffer = input.handle;
             host_input_barrier.offset = 0;
             host_input_barrier.size = host_input_bytes;
-            vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_HOST_BIT,
+                                 batched ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  0, 0, nullptr, 1, &host_input_barrier, 0, nullptr);
-            const bool batched = token_count > 1;
+            if (batched) {
+                const VkBufferCopy input_copy{0, 0, host_input_bytes};
+                vkCmdCopyBuffer(command_buffer, input.handle, qkv_input_device.handle, 1, &input_copy);
+                VkBufferMemoryBarrier copied_input_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+                copied_input_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                copied_input_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                copied_input_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                copied_input_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                copied_input_barrier.buffer = qkv_input_device.handle;
+                copied_input_barrier.offset = 0;
+                copied_input_barrier.size = host_input_bytes;
+                vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
+                                     1, &copied_input_barrier, 0, nullptr);
+            }
             vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
                               batched ? prefill_pipeline : pipeline);
             const auto token_tiles = (token_count + YNIX_PREFILL_TOKEN_TILE_WIDTH - 1) / YNIX_PREFILL_TOKEN_TILE_WIDTH;
