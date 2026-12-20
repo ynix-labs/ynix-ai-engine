@@ -120,3 +120,5 @@ Trabalhar só no Qwen3 0.6B Q4_K_M até o throughput da Ynix se aproximar ou sup
 **Shuffle Q4_K descartado:** broadcast dos parâmetros de quantização por subgroup no RX 580 mediu 127,81 tok/s contra 137,16 da base no Qwen3 0.6B/512. Build/pipeline/CTest funcionaram, mas o custo do shuffle excedeu a economia de loads. Removido; mantida a variante anterior.
 
 **Falha numérica em layout Q4_K vetorial:** dois bytes contíguos por lane mediram 97,62 tok/s e divergiram do llama.cpp no segundo token, embora o CTest sintético passasse. Revertido. O próximo gate de kernel exige geração exata em prompt real contra llama.cpp, além dos fixtures.
+
+**Mapeamento por lane rejeitado:** quatro grupos de 16 lanes, dois bytes contíguos por lane: 97,62 tok/s e divergência de geração no segundo ID. Duas half waves calculando linhas distintas: 67,66 tok/s, 61 VGPR/4 KiB LDS. Revertido para o shader validado do commit `395186c`; CTest passou. Próxima investigação deve preservar 64 lanes úteis por linha e usar teste real de IDs como gate.

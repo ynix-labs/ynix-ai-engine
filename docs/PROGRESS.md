@@ -78,3 +78,5 @@ A variante também passou a comparação exata de oito IDs em 1.024 tokens (`151
 **Shuffle de subgroup rejeitado:** no Qwen3 0.6B/512, `subgroupShuffle` para compartilhar escalas Q4_K compilou e rodou no RX 580 (Vulkan 1.1), CTest passou, mas marcou 127,81 tok/s contra 137,16 tok/s na série da base após restauração (−6,8%). Removido; shader principal continua sem dependência de subgroup shuffle.
 
 **Gate numérico reforçado:** o layout Q4_K que juntou dois bytes por lane passou no fixture sintético, mas caiu a 97,62 tok/s e divergiu do llama.cpp no segundo token de um prompt real de 512 tokens. Revertido ao shader validado. Comparação de geração exata passa a ser obrigatória para essa classe de otimização, além do CTest.
+
+**Dois layouts Q4_K por lane rejeitados:** quatro grupos de 16 lanes (dois bytes contíguos por lane) deram 97,62 tok/s e divergiram no segundo token; duas half waves/duas linhas deram 67,66 tok/s. Fixtures sintéticos passaram, mas a geração exata revelou a divergência do primeiro layout. Shader restaurado ao commit `395186c`; Release e CTest passaram.
