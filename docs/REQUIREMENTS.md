@@ -70,14 +70,15 @@ powershell -NoProfile -ExecutionPolicy Bypass `
   -File .\scripts\compile_vulkan_shader.ps1 `
   -Compiler 'CAMINHO\PARA\glslang.exe' `
   -TokenTileWidth 8 `
+  -PrefillTokenTileWidth 16 `
   -OutputRowTile 2
 
-cmake -S . -B build-gemm2 -DYNIX_TOKEN_TILE_WIDTH=8 -DYNIX_OUTPUT_ROW_TILE=2
-cmake --build build-gemm2 --config Release --parallel
-ctest --test-dir build-gemm2 --output-on-failure
+cmake -S . -B build-gcc -DYNIX_TOKEN_TILE_WIDTH=8 -DYNIX_PREFILL_TOKEN_TILE_WIDTH=16 -DYNIX_OUTPUT_ROW_TILE=2
+cmake --build build-gcc --config Release --parallel
+ctest --test-dir build-gcc --output-on-failure
 ```
 
-`TokenTileWidth` aceita 4, 8 ou 16; `OutputRowTile` aceita 1, 2 ou 4. O build verifica que C++ e SPIR-V usam os mesmos valores e falha quando não correspondem. O tile de saída maior só é usado no prefill; o pipeline de decode mantém uma linha para evitar aumento de uso de memória compartilhada. As variantes de duas/quatro linhas são experimentais e devem ser medidas no hardware-alvo. Para voltar ao padrão, regenere os shaders sem argumentos de tile e configure `-DYNIX_TOKEN_TILE_WIDTH=8 -DYNIX_OUTPUT_ROW_TILE=1`. Em seguida, compile novamente e rode `ctest`.
+`TokenTileWidth` e `PrefillTokenTileWidth` aceitam 4, 8 ou 16; `OutputRowTile` aceita 1, 2 ou 4. Os tiles de decode e prefill são independentes. O build verifica que C++ e SPIR-V usam os mesmos valores e falha quando não correspondem. No perfil medido na RX 580, o padrão usa 8×1 para decode e 16×1 para prefill; ajuste e meça as duas rotas no hardware-alvo. Para voltar a 8×1 em ambas, regenere os shaders com `-TokenTileWidth 8 -PrefillTokenTileWidth 8 -OutputRowTile 1` e configure CMake com `-DYNIX_TOKEN_TILE_WIDTH=8 -DYNIX_PREFILL_TOKEN_TILE_WIDTH=8 -DYNIX_OUTPUT_ROW_TILE=1`. Em seguida, compile novamente e rode `ctest`.
 
 ## Navegação
 

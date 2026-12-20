@@ -260,8 +260,9 @@ std::size_t QwenRuntime::gpu_peak_device_local_allocation_bytes() const noexcept
     return vulkan_ ? vulkan_->peak_device_local_allocation_bytes() : 0;
 }
 
-std::optional<VulkanComputeShaderStatistics> QwenRuntime::gpu_quantized_shader_statistics() const noexcept {
-    return vulkan_ ? vulkan_->quantized_gemv_shader_statistics() : std::nullopt;
+std::optional<VulkanComputeShaderStatistics> QwenRuntime::gpu_quantized_shader_statistics(
+    bool prefill_pipeline) const noexcept {
+    return vulkan_ ? vulkan_->quantized_gemv_shader_statistics(prefill_pipeline) : std::nullopt;
 }
 
 const TensorInfo& QwenRuntime::tensor(const std::string& name) const {

@@ -5,6 +5,10 @@ set(YNIX_TOKEN_TILE_WIDTH 8 CACHE STRING "Largura do tile de tokens GEMV Vulkan 
 if(NOT YNIX_TOKEN_TILE_WIDTH MATCHES "^(4|8|16)$")
     message(FATAL_ERROR "YNIX_TOKEN_TILE_WIDTH deve ser 4, 8 ou 16")
 endif()
+set(YNIX_PREFILL_TOKEN_TILE_WIDTH 16 CACHE STRING "Largura do tile de tokens GEMV Vulkan no prefill (4, 8 ou 16)")
+if(NOT YNIX_PREFILL_TOKEN_TILE_WIDTH MATCHES "^(4|8|16)$")
+    message(FATAL_ERROR "YNIX_PREFILL_TOKEN_TILE_WIDTH deve ser 4, 8 ou 16")
+endif()
 set(YNIX_OUTPUT_ROW_TILE 1 CACHE STRING "Largura do tile de linhas de saída GEMV Vulkan (1, 2 ou 4)")
 if(NOT YNIX_OUTPUT_ROW_TILE MATCHES "^(1|2|4)$")
     message(FATAL_ERROR "YNIX_OUTPUT_ROW_TILE deve ser 1, 2 ou 4")
@@ -35,6 +39,7 @@ target_include_directories(ynix_ai_engine_core PUBLIC include PRIVATE
 target_link_libraries(ynix_ai_engine_core PUBLIC Threads::Threads)
 target_compile_definitions(ynix_ai_engine_core PRIVATE
     YNIX_TOKEN_TILE_WIDTH=${YNIX_TOKEN_TILE_WIDTH}
+    YNIX_PREFILL_TOKEN_TILE_WIDTH=${YNIX_PREFILL_TOKEN_TILE_WIDTH}
     YNIX_OUTPUT_ROW_TILE=${YNIX_OUTPUT_ROW_TILE}
 )
 

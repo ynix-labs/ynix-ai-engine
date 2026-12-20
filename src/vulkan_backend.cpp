@@ -15,6 +15,9 @@
 #ifndef YNIX_TOKEN_TILE_WIDTH
 #define YNIX_TOKEN_TILE_WIDTH 8
 #endif
+#ifndef YNIX_PREFILL_TOKEN_TILE_WIDTH
+#define YNIX_PREFILL_TOKEN_TILE_WIDTH YNIX_TOKEN_TILE_WIDTH
+#endif
 #ifndef YNIX_OUTPUT_ROW_TILE
 #define YNIX_OUTPUT_ROW_TILE 1
 #endif
@@ -23,6 +26,8 @@ static_assert(YNIX_TOKEN_TILE_WIDTH == ynix_ai_engine::detail::quantized_gemv_to
               "C++ GEMV tile width must match the embedded Vulkan shader; regenerate SPIR-V with the same value");
 static_assert(ynix_ai_engine::detail::quantized_gemv_output_row_tile == 1,
               "Decode GEMV shader must keep one output row per workgroup");
+static_assert(YNIX_PREFILL_TOKEN_TILE_WIDTH == ynix_ai_engine::detail::quantized_gemv_prefill_token_tile_width,
+              "C++ prefill token tile must match its embedded Vulkan shader; regenerate SPIR-V with the same value");
 static_assert(YNIX_OUTPUT_ROW_TILE == ynix_ai_engine::detail::quantized_gemv_prefill_output_row_tile,
               "C++ prefill row tile must match its embedded Vulkan shader; regenerate SPIR-V with the same value");
 
@@ -1375,7 +1380,7 @@ struct VulkanBackend::Impl {
                     static_cast<std::uint32_t>(item.tensor->type), static_cast<std::uint32_t>(item.output_base),
                     static_cast<std::uint32_t>(total_rows), static_cast<std::uint32_t>(token_count), 0,
                     static_cast<std::uint32_t>(input_width) | 0x80000000u};
-                const auto token_tiles = (token_count + YNIX_TOKEN_TILE_WIDTH - 1) / YNIX_TOKEN_TILE_WIDTH;
+                const auto token_tiles = (token_count + YNIX_PREFILL_TOKEN_TILE_WIDTH - 1) / YNIX_PREFILL_TOKEN_TILE_WIDTH;
                 const auto max_tiles_per_dispatch = static_cast<std::size_t>(properties.limits.maxComputeWorkGroupCount[1]);
                 for (std::size_t first_tile = 0; first_tile < token_tiles; first_tile += max_tiles_per_dispatch) {
                     auto tile_parameters = parameters;
@@ -1751,7 +1756,7 @@ struct VulkanBackend::Impl {
             vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, prefill_pipeline);
             vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                                     0, 1, &descriptor_sets[0], 0, nullptr);
-            const auto token_tiles = (token_count + YNIX_TOKEN_TILE_WIDTH - 1) / YNIX_TOKEN_TILE_WIDTH;
+            const auto token_tiles = (token_count + YNIX_PREFILL_TOKEN_TILE_WIDTH - 1) / YNIX_PREFILL_TOKEN_TILE_WIDTH;
             const auto max_tiles_per_dispatch = static_cast<std::size_t>(properties.limits.maxComputeWorkGroupCount[1]);
             for (std::size_t first_tile = 0; first_tile < token_tiles; first_tile += max_tiles_per_dispatch) {
                 const std::array<std::uint32_t, 8> projection_parameters{
@@ -2293,7 +2298,7 @@ struct VulkanBackend::Impl {
             const bool batched = token_count > 1;
             vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
                               batched ? prefill_pipeline : pipeline);
-            const auto token_tiles = (token_count + YNIX_TOKEN_TILE_WIDTH - 1) / YNIX_TOKEN_TILE_WIDTH;
+            const auto token_tiles = (token_count + YNIX_PREFILL_TOKEN_TILE_WIDTH - 1) / YNIX_PREFILL_TOKEN_TILE_WIDTH;
             for (std::size_t index = 0; index < 3; ++index) {
                 const auto& item = work[index];
                 vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
@@ -3389,12 +3394,14 @@ std::size_t VulkanBackend::device_local_memory_budget_bytes() const noexcept { r
 std::size_t VulkanBackend::device_local_memory_usage_bytes() const noexcept { return impl_->local_memory_usage; }
 std::size_t VulkanBackend::available_device_local_memory_bytes() const noexcept { return impl_->available_local_memory; }
 bool VulkanBackend::memory_budget_extension_supported() const noexcept { return impl_->memory_budget_supported; }
-std::optional<VulkanComputeShaderStatistics> VulkanBackend::quantized_gemv_shader_statistics() const noexcept {
-    if (!impl_->shader_info_supported || !vkGetShaderInfoAMD || impl_->pipeline == VK_NULL_HANDLE)
+std::optional<VulkanComputeShaderStatistics> VulkanBackend::quantized_gemv_shader_statistics(
+    bool prefill_pipeline) const noexcept {
+    const auto pipeline = prefill_pipeline ? impl_->prefill_pipeline : impl_->pipeline;
+    if (!impl_->shader_info_supported || !vkGetShaderInfoAMD || pipeline == VK_NULL_HANDLE)
         return std::nullopt;
     VkShaderStatisticsInfoAMD statistics{};
     std::size_t size = sizeof(statistics);
-    if (vkGetShaderInfoAMD(impl_->device, impl_->pipeline, VK_SHADER_STAGE_COMPUTE_BIT,
+    if (vkGetShaderInfoAMD(impl_->device, pipeline, VK_SHADER_STAGE_COMPUTE_BIT,
                            VK_SHADER_INFO_TYPE_STATISTICS_AMD, &size, &statistics) != VK_SUCCESS ||
         size < sizeof(statistics)) return std::nullopt;
     return VulkanComputeShaderStatistics{
