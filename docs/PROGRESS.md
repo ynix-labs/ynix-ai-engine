@@ -38,7 +38,7 @@ O cálculo da barra é `(109 − 2) ÷ (109 − 1)`. Isso **não** representa a 
 - **Decode Vulkan:** QKV, QK-Norm/RoPE, atenção, projeção O, residual/RMSNorm e MLP das camadas Qwen2/Qwen3 são encadeados em uma submissão por forward; o hidden state fica no device até a última camada. K/V ainda são copiados para a sombra CPU e o hidden final volta ao host antes da projeção de logits.
 - **Fallback:** uma geração Qwen2.5 com limite Vulkan de 1 MiB preservou os 11 IDs greedy até EOS pelo caminho CPU.
 - **Build e testes:** Build Release e `ctest` passaram com Vulkan ativo e com o ICD indisponível; fixture sintético compara saída e KV de 36 camadas encadeadas contra CPU e exige uma submissão.
-- **Publicação:** o marco mais recente está no commit [`9c4ee99`](https://github.com/ynix-labs/ynix-ai-engine/commit/9c4ee991d2ab63f66414f19ea40b2c7df03f2e99) da branch `main`.
+- **Publicação:** a cadeia de profundidade completa está no commit [`a8cc001`](https://github.com/ynix-labs/ynix-ai-engine/commit/a8cc001) da branch `main`.
 
 ## 🧭 Próximos marcos
 
