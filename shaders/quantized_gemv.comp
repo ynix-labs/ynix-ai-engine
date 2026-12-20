@@ -222,6 +222,35 @@ void main() {
             sum += weight0 * input_values[input_base] +
                    weight1 * input_values[input_base + 32u];
         }
+    } else if (parameters.quant_type == 13u) {
+        // Q5_K also stores paired low nibbles in one byte; the corresponding
+        // high bits share a second byte and differ by one bit position.
+        uint lane_pair = gl_LocalInvocationID.x >> 5u;
+        uint lane_value = gl_LocalInvocationID.x & 31u;
+        uint block_count = parameters.input_width >> 8u;
+        for (uint block_index = 0u; block_index < block_count; ++block_index) {
+            uint block = row_offset + block_index * 176u;
+            uint group = lane_pair * 2u;
+            uint scale0;
+            uint minimum0;
+            uint scale1;
+            uint minimum1;
+            q4_scale_min(block, group, scale0, minimum0);
+            q4_scale_min(block, group + 1u, scale1, minimum1);
+            uint low = load_byte(block + 48u + lane_pair * 32u + lane_value);
+            uint high = load_byte(block + 16u + lane_value);
+            uint mask = 1u << (lane_pair * 2u);
+            uint quant0 = (low & 0x0fu) + ((high & mask) != 0u ? 16u : 0u);
+            uint quant1 = (low >> 4u) + ((high & (mask << 1u)) != 0u ? 16u : 0u);
+            float d = load_half(block);
+            float dmin = load_half(block + 2u);
+            float weight0 = d * float(scale0 * quant0) - dmin * float(minimum0);
+            float weight1 = d * float(scale1 * quant1) - dmin * float(minimum1);
+            uint input_base = token_index * input_stride + block_index * 256u +
+                              lane_pair * 64u + lane_value;
+            sum += weight0 * input_values[input_base] +
+                   weight1 * input_values[input_base + 32u];
+        }
     } else {
         for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
             float weight = matrix_value(row_offset, i, parameters.quant_type);
