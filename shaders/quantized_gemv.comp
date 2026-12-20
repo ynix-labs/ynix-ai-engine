@@ -154,19 +154,58 @@ void main() {
         for (uint output_row = 0u; output_row < OUTPUT_ROW_TILE; ++output_row)
             for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token)
                 sums[output_row][tile_token] = 0.0;
-        for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
-            for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token) {
-                uint current_token = first_token + tile_token;
-                input_tile[tile_token] = current_token < parameters.token_count
-                    ? input_values[current_token * input_stride + i] : 0.0;
+        if (parameters.quant_type == 12u) {
+            // Q4_K stores two 32-value groups in each packed byte. Decode
+            // both nibbles together so scale/min metadata and packed bytes
+            // are loaded once for each pair of values.
+            uint lane = gl_LocalInvocationID.x & 31u;
+            uint lane_pair = gl_LocalInvocationID.x >> 5u;
+            for (uint block_index = 0u; block_index < parameters.input_width / 256u; ++block_index) {
+                uint block = block_index * 144u;
+                for (uint pair = lane_pair; pair < 4u; pair += gl_WorkGroupSize.x / 32u) {
+                    for (uint output_row = 0u; output_row < OUTPUT_ROW_TILE; ++output_row) {
+                        uint current_row = first_row + output_row;
+                        if (current_row >= parameters.row_count) continue;
+                        uint row_block = current_row * row_bytes + block;
+                        uint scale0;
+                        uint minimum0;
+                        uint scale1;
+                        uint minimum1;
+                        q4_scale_min(row_block, pair * 2u, scale0, minimum0);
+                        q4_scale_min(row_block, pair * 2u + 1u, scale1, minimum1);
+                        uint packed = load_byte(row_block + 16u + pair * 32u + lane);
+                        float d = load_half(row_block);
+                        float dmin = load_half(row_block + 2u);
+                        float weight0 = d * float(scale0 * (packed & 0x0fu)) - dmin * float(minimum0);
+                        float weight1 = d * float(scale1 * (packed >> 4u)) - dmin * float(minimum1);
+                        uint input_index0 = block_index * 256u + pair * 64u + lane;
+                        uint input_index1 = input_index0 + 32u;
+                        for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token) {
+                            uint current_token = first_token + tile_token;
+                            if (current_token >= parameters.token_count) continue;
+                            uint input_base = current_token * input_stride;
+                            float input0 = input_values[input_base + input_index0];
+                            float input1 = input_values[input_base + input_index1];
+                            sums[output_row][tile_token] += weight0 * input0 + weight1 * input1;
+                        }
+                    }
+                }
             }
-            for (uint output_row = 0u; output_row < OUTPUT_ROW_TILE; ++output_row) {
-                uint current_row = first_row + output_row;
-                if (current_row >= parameters.row_count) continue;
-                uint current_row_offset = current_row * row_bytes;
-                float weight = matrix_value(current_row_offset, i, parameters.quant_type);
-                for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token)
-                    sums[output_row][tile_token] += weight * input_tile[tile_token];
+        } else {
+            for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
+                for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token) {
+                    uint current_token = first_token + tile_token;
+                    input_tile[tile_token] = current_token < parameters.token_count
+                        ? input_values[current_token * input_stride + i] : 0.0;
+                }
+                for (uint output_row = 0u; output_row < OUTPUT_ROW_TILE; ++output_row) {
+                    uint current_row = first_row + output_row;
+                    if (current_row >= parameters.row_count) continue;
+                    uint current_row_offset = current_row * row_bytes;
+                    float weight = matrix_value(current_row_offset, i, parameters.quant_type);
+                    for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token)
+                        sums[output_row][tile_token] += weight * input_tile[tile_token];
+                }
             }
         }
         for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token)

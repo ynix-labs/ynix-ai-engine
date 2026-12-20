@@ -68,3 +68,7 @@ Teste de tile 8×1: 24,19 tok/s (−8,4% vs. 16×1), também rejeitado. Recursos
 Tile de duas linhas de saída com token tile 16 mediu 25,20 tok/s, abaixo de 26,40 na configuração de uma linha e com maior uso de VGPR/LDS. Rejeitado; padrão restaurado e CTest passou com Vulkan e CPU-only.
 
 **Meta ativa — Qwen3 0.6B:** comparar apenas Qwen3 0.6B Q4_K_M na Ynix e no llama.cpp Vulkan. Em 512 tokens, Ynix alcança 15,3% da taxa de prefill e 65,0% do decode, com IDs greedy iguais. Em 1.024 tokens, alcança 11,5%/49,0%. Build Release e CTest passam. A análise da rota `mul_mm` indica que a prioridade é um GEMM de prefill que processe vários tokens juntos; workgroup 64 e lote 512, isoladamente, não fecham o gap.
+
+**Experimento Q4_K emparelhado (20/12/2026):** especialização original no shader batelado: decodifica nibbles em pares e reutiliza byte/metadata. No Qwen3 0.6B/512, duas séries por lado alternadas deram 138,24 tok/s contra 135,01 (+2,4%); IDs iguais ao llama.cpp. A 1.024 tokens, 103,47 tok/s, praticamente empate com 103,54 da base. Workgroup 128 e tile de duas linhas perderam (130,85 e 125,94). Mantive 64×1. O ganho curto é modesto; o GEMM de prefill continua pendente.
+
+A variante também passou a comparação exata de oito IDs em 1.024 tokens (`151667 198 32313 11 1077 594 1490 1128`).
