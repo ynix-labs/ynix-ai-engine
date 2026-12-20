@@ -659,6 +659,117 @@ void test_vulkan_fused_qkv_attention() {
             "Vulkan full attention+MLP layer must use one queue submission and fence");
 }
 
+void test_vulkan_qwen_decode_pair() {
+    std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
+    try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
+    catch (const std::exception& error) {
+        std::cout << "Vulkan Qwen decode-pair test skipped: " << error.what() << '\n';
+        return;
+    }
+
+    constexpr std::size_t hidden = 4, intermediate = 5, query_heads = 2, kv_heads = 1, head_dim = 2;
+    struct Layer {
+        std::array<ynix_ai_engine::TensorInfo, 7> tensors;
+        std::array<std::vector<std::byte>, 7> weights;
+        std::vector<float> attention_norm;
+        std::vector<float> ffn_norm;
+    };
+    auto make_weights = [](std::size_t count, std::size_t seed) {
+        std::vector<float> values(count);
+        for (std::size_t i = 0; i < count; ++i)
+            values[i] = static_cast<float>(static_cast<int>((i * 7 + seed * 3) % 17) - 8) * 0.025f;
+        std::vector<std::byte> bytes(values.size() * sizeof(float));
+        std::memcpy(bytes.data(), values.data(), bytes.size());
+        return bytes;
+    };
+    std::array<Layer, 2> layers;
+    std::array<ynix_ai_engine::VulkanDecodeLayerRequest, 2> requests{};
+    for (std::size_t index = 0; index < layers.size(); ++index) {
+        auto& layer = layers[index];
+        const auto prefix = "pair" + std::to_string(index) + ".";
+        layer.tensors = {{
+            {prefix + "q", {hidden, hidden}, 0, 0},
+            {prefix + "k", {hidden, kv_heads * head_dim}, 0, 0},
+            {prefix + "v", {hidden, kv_heads * head_dim}, 0, 0},
+            {prefix + "o", {hidden, hidden}, 0, 0},
+            {prefix + "gate", {hidden, intermediate}, 0, 0},
+            {prefix + "up", {hidden, intermediate}, 0, 0},
+            {prefix + "down", {intermediate, hidden}, 0, 0}}};
+        const std::array<std::size_t, 7> counts{
+            hidden * hidden, hidden * kv_heads * head_dim, hidden * kv_heads * head_dim,
+            hidden * hidden, hidden * intermediate, hidden * intermediate, intermediate * hidden};
+        for (std::size_t projection = 0; projection < counts.size(); ++projection)
+            layer.weights[projection] = make_weights(counts[projection], index * 11 + projection);
+        layer.attention_norm = {0.91f, 1.07f, 0.96f, 1.03f};
+        layer.ffn_norm = {1.04f, 0.95f, 1.08f, 0.93f};
+        auto& request = requests[index];
+        request.layer = index;
+        if (index == 1) request.attention_norm = layer.attention_norm;
+        request.ffn_norm = layer.ffn_norm;
+        for (std::size_t projection = 0; projection < 3; ++projection)
+            request.qkv_projections[projection] = {&layer.tensors[projection], layer.weights[projection]};
+        request.output_projection = &layer.tensors[3];
+        request.output_weights = layer.weights[3];
+        for (std::size_t projection = 0; projection < 3; ++projection)
+            request.ffn_projections[projection] = {&layer.tensors[projection + 4], layer.weights[projection + 4]};
+    }
+
+    std::vector<float> expected_hidden{0.25f, -0.5f, 0.75f, 0.125f};
+    const auto first_residual = expected_hidden;
+    auto first_normalized = expected_hidden;
+    ynix_ai_engine::cpu_rms_norm(first_normalized, layers[0].attention_norm, 1e-6f);
+    std::array<ynix_ai_engine::CpuKvCache, 2> references{
+        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim),
+        ynix_ai_engine::CpuKvCache(1, 8, query_heads, kv_heads, head_dim)};
+    std::array<std::vector<float>, 2> expected_keys;
+    std::array<std::vector<float>, 2> expected_values;
+    for (std::size_t index = 0; index < layers.size(); ++index) {
+        const auto& layer = layers[index];
+        auto normalized = index == 0 ? first_normalized : expected_hidden;
+        if (index != 0) ynix_ai_engine::cpu_rms_norm(normalized, layer.attention_norm, 1e-6f);
+        auto query = ynix_ai_engine::cpu_matvec(layer.tensors[0], layer.weights[0], normalized);
+        auto key = ynix_ai_engine::cpu_matvec(layer.tensors[1], layer.weights[1], normalized);
+        auto value = ynix_ai_engine::cpu_matvec(layer.tensors[2], layer.weights[2], normalized);
+        ynix_ai_engine::cpu_rope(query, query_heads, head_dim, 0, 10000.0f);
+        ynix_ai_engine::cpu_rope(key, kv_heads, head_dim, 0, 10000.0f);
+        expected_keys[index] = key;
+        expected_values[index] = value;
+        references[index].append(0, 0, key, value);
+        std::vector<float> attended(hidden);
+        references[index].attend(0, 0, query, attended);
+        auto attention = ynix_ai_engine::cpu_matvec(layer.tensors[3], layer.weights[3], attended);
+        const auto residual = expected_hidden;
+        for (std::size_t i = 0; i < hidden; ++i) expected_hidden[i] = residual[i] + attention[i];
+        auto ffn_input = expected_hidden;
+        ynix_ai_engine::cpu_rms_norm(ffn_input, layer.ffn_norm, 1e-6f);
+        auto gate = ynix_ai_engine::cpu_matvec(layer.tensors[4], layer.weights[4], ffn_input);
+        auto up = ynix_ai_engine::cpu_matvec(layer.tensors[5], layer.weights[5], ffn_input);
+        ynix_ai_engine::cpu_silu(gate);
+        for (std::size_t i = 0; i < intermediate; ++i) gate[i] *= up[i];
+        const auto down = ynix_ai_engine::cpu_matvec(layer.tensors[6], layer.weights[6], gate);
+        for (std::size_t i = 0; i < hidden; ++i) expected_hidden[i] += down[i];
+    }
+
+    backend->reset_submission_counters();
+    const auto actual = backend->try_qwen_decode_pair(0, 8, query_heads, kv_heads, head_dim,
+        1e-6f, 10000.0f, first_normalized, first_residual, requests);
+    require(actual.has_value(), "Vulkan Qwen decode pair did not execute");
+    require(actual->output.size() == hidden, "Vulkan Qwen decode pair returned the wrong hidden width");
+    for (std::size_t i = 0; i < hidden; ++i)
+        near(actual->output[i], expected_hidden[i], 6e-4f,
+             "Vulkan Qwen decode pair differs from sequential CPU reference");
+    for (std::size_t i = 0; i < kv_heads * head_dim; ++i) {
+        for (std::size_t layer = 0; layer < 2; ++layer) {
+            near(actual->keys[layer][i], expected_keys[layer][i], 3e-5f,
+                 "Vulkan pair key differs from CPU reference");
+            near(actual->values[layer][i], expected_values[layer][i], 3e-5f,
+                 "Vulkan pair value differs from CPU reference");
+        }
+    }
+    require(backend->queue_submission_count() == 1 && backend->fence_wait_count() == 1,
+            "Vulkan Qwen decode pair must use one queue submission and fence");
+}
+
 void test_vulkan_scalar_weight_types() {
     std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
     try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
@@ -1370,6 +1481,7 @@ int main() {
         test_vulkan_batched_weight_uploads();
         test_vulkan_causal_attention_and_output_projection();
         test_vulkan_fused_qkv_attention();
+        test_vulkan_qwen_decode_pair();
         test_vulkan_scalar_weight_types();
         test_vulkan_fused_swiglu();
         test_cpu_load_fp16_subnormals();

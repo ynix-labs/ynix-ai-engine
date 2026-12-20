@@ -37,7 +37,7 @@ O cálculo da barra é `(109 − 19) ÷ (109 − 1)`. Isso **não** representa a
 - **Sequências greedy observadas:** Qwen3 `81096 0 26525 232 45674 39486 30 26525 232`; Qwen2.5 `42719 1953 0 45674 1133 704 86059 277 24709 73158 30`. Os IDs coincidem com a referência no prompt `Oi` até EOS.
 - **Decode Vulkan:** QKV, QK-Norm/RoPE, atenção, projeção O, residual/RMSNorm e MLP são encadeados em pares de camadas para Qwen2/Qwen3; o hidden state continua no device entre as duas. K/V ainda são copiados para a sombra CPU e o resultado de cada par volta ao host.
 - **Fallback:** uma geração Qwen2.5 com limite Vulkan de 1 MiB preservou os 11 IDs greedy até EOS pelo caminho CPU.
-- **Build e testes:** Build Release e `ctest` passaram com Vulkan ativo e com o ICD indisponível após a fusão da camada.
+- **Build e testes:** Build Release e `ctest` passaram com Vulkan ativo e com o ICD indisponível; fixture sintético compara saída e KV de duas camadas pareadas contra CPU e exige uma submissão.
 - **Publicação:** o marco mais recente está no commit [`9c4ee99`](https://github.com/ynix-labs/ynix-ai-engine/commit/9c4ee991d2ab63f66414f19ea40b2c7df03f2e99) da branch `main`.
 
 ## 🧭 Próximos marcos
