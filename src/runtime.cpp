@@ -588,17 +588,28 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
                                                                     : std::vector<float>{};
             const auto v_bias = has_tensor(prefix + "attn_v.bias") ? vector(prefix + "attn_v.bias")
                                                                     : std::vector<float>{};
+            const auto ffn_norm = vector(prefix + "ffn_norm.weight");
+            const std::array<std::string, 3> ffn_names{
+                prefix + "ffn_gate.weight", prefix + "ffn_up.weight", prefix + "ffn_down.weight"};
+            std::array<VulkanMatVecRequest, 3> ffn_projections{};
+            for (std::size_t i = 0; i < ffn_projections.size(); ++i) {
+                const auto& item = tensor(ffn_names[i]);
+                ffn_projections[i] = {&item, model_.tensor_data(item)};
+            }
+            const VulkanFfnRequest ffn{residual, ffn_norm, ffn_projections};
             auto fused = vulkan_->try_qkv_attention_output(
                 layer, position, gpu_attention_context_capacity_, config_.query_heads, config_.kv_heads,
                 config_.head_dimension, config_.rms_norm_epsilon, config_.rope_frequency_base,
                 requests, normalized, q_norm, k_norm, q_bias, k_bias, v_bias,
-                output_projection, model_.tensor_data(output_projection));
+                output_projection, model_.tensor_data(output_projection), &ffn);
             if (fused) {
                 kv_cache_.append(layer, position, fused->key, fused->value);
-                attention_output = std::move(fused->output);
+                hidden = std::move(fused->output);
                 ++gpu_batch_submissions_;
                 ++gpu_attention_batches_;
                 ++gpu_attention_tokens_;
+                ++gpu_fused_mlp_submissions_;
+                continue;
             }
         }
         if (!attention_output) {

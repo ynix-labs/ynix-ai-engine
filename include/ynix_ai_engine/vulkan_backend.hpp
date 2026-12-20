@@ -2,6 +2,7 @@
 
 #include "ynix_ai_engine/gguf.hpp"
 
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -20,6 +21,12 @@ struct VulkanQkvAttentionResult {
     std::vector<float> output;
     std::vector<float> key;
     std::vector<float> value;
+};
+
+struct VulkanFfnRequest {
+    std::span<const float> residual;
+    std::span<const float> norm_weights;
+    std::array<VulkanMatVecRequest, 3> projections;
 };
 
 class VulkanBackend {
@@ -81,7 +88,8 @@ public:
         std::span<const float> normalized_input,
         std::span<const float> q_norm, std::span<const float> k_norm,
         std::span<const float> q_bias, std::span<const float> k_bias, std::span<const float> v_bias,
-        const TensorInfo& output_projection, std::span<const std::byte> output_weights);
+        const TensorInfo& output_projection, std::span<const std::byte> output_weights,
+        const VulkanFfnRequest* ffn = nullptr);
 
     // Runs gate/up projections, SwiGLU activation, and down for one or more token rows
     // in a single queue submission.

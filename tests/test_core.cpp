@@ -528,7 +528,7 @@ void test_vulkan_fused_qkv_attention() {
     }
 
     constexpr std::size_t query_heads = 2, kv_heads = 1, head_dimension = 4;
-    constexpr std::size_t input_width = 6, query_width = 8, kv_width = 4, output_width = 6;
+    constexpr std::size_t input_width = 256, query_width = 8, kv_width = 4, output_width = 256;
     auto make_weights = [](std::size_t count, float scale, std::size_t phase) {
         std::vector<float> values(count);
         for (std::size_t i = 0; i < count; ++i)
@@ -594,6 +594,62 @@ void test_vulkan_fused_qkv_attention() {
             "fused QKV-attention must complete in one queue submission per decode token");
     require(backend->weight_upload_submission_count() == 1,
             "fused QKV-attention did not combine cold weight uploads");
+
+    constexpr std::size_t intermediate_width = 5;
+    const ynix_ai_engine::TensorInfo gate_tensor{"gate", {output_width, intermediate_width}, 0, 0};
+    const ynix_ai_engine::TensorInfo up_tensor{"up", {output_width, intermediate_width}, 0, 0};
+    const ynix_ai_engine::TensorInfo down_tensor{"down", {intermediate_width, output_width}, 0, 0};
+    const auto gate_weights = to_bytes(make_weights(output_width * intermediate_width, 0.16f, 41));
+    const auto up_weights = to_bytes(make_weights(output_width * intermediate_width, 0.14f, 49));
+    const auto down_weights = to_bytes(make_weights(intermediate_width * output_width, 0.18f, 57));
+    const std::array<ynix_ai_engine::VulkanMatVecRequest, 3> ffn_requests{{
+        {&gate_tensor, gate_weights}, {&up_tensor, up_weights}, {&down_tensor, down_weights}}};
+    const auto residual = make_weights(output_width, 0.3f, 61);
+    const auto ffn_norm = make_weights(output_width, 0.12f, 67);
+    const ynix_ai_engine::VulkanFfnRequest ffn{residual, ffn_norm, ffn_requests};
+    auto input = make_weights(input_width, 0.45f, 73);
+    auto q = ynix_ai_engine::cpu_matvec(q_tensor, q_weights, input);
+    auto k = ynix_ai_engine::cpu_matvec(k_tensor, k_weights, input);
+    auto v = ynix_ai_engine::cpu_matvec(v_tensor, v_weights, input);
+    for (std::size_t i = 0; i < q.size(); ++i) q[i] += q_bias[i];
+    for (std::size_t i = 0; i < k.size(); ++i) k[i] += k_bias[i];
+    for (std::size_t i = 0; i < v.size(); ++i) v[i] += v_bias[i];
+    for (std::size_t head = 0; head < query_heads; ++head)
+        ynix_ai_engine::cpu_rms_norm(std::span<float>(q).subspan(head * head_dimension, head_dimension),
+                                     q_norm, 1e-6f);
+    ynix_ai_engine::cpu_rms_norm(k, k_norm, 1e-6f);
+    ynix_ai_engine::cpu_rope(q, query_heads, head_dimension, 0, 10000.0f);
+    ynix_ai_engine::cpu_rope(k, kv_heads, head_dimension, 0, 10000.0f);
+    ynix_ai_engine::CpuKvCache ffn_reference(1, 8, query_heads, kv_heads, head_dimension);
+    ffn_reference.append(0, 0, k, v);
+    std::vector<float> attended(query_width);
+    ffn_reference.attend(0, 0, q, attended);
+    auto expected = ynix_ai_engine::cpu_matvec(o_tensor, o_weights, attended);
+    for (std::size_t i = 0; i < output_width; ++i) expected[i] += residual[i];
+    auto normalized_ffn = expected;
+    ynix_ai_engine::cpu_rms_norm(normalized_ffn, ffn_norm, 1e-6f);
+    auto gate = ynix_ai_engine::cpu_matvec(gate_tensor, gate_weights, normalized_ffn);
+    auto up = ynix_ai_engine::cpu_matvec(up_tensor, up_weights, normalized_ffn);
+    ynix_ai_engine::cpu_silu(gate);
+    for (std::size_t i = 0; i < intermediate_width; ++i) gate[i] *= up[i];
+    const auto down = ynix_ai_engine::cpu_matvec(down_tensor, down_weights, gate);
+    for (std::size_t i = 0; i < output_width; ++i) expected[i] += down[i];
+
+    backend->reset_kv_cache();
+    backend->reset_submission_counters();
+    const auto full_layer = backend->try_qkv_attention_output(
+        0, 0, 8, query_heads, kv_heads, head_dimension, 1e-6f, 10000.0f,
+        requests, input, q_norm, k_norm, q_bias, k_bias, v_bias, o_tensor, o_weights, &ffn);
+    require(full_layer.has_value(), "Vulkan full attention+MLP layer did not execute");
+    require(full_layer->output.size() == output_width,
+            "Vulkan full attention+MLP layer returned the wrong hidden width");
+    for (std::size_t i = 0; i < output_width; ++i) {
+        if (std::abs(full_layer->output[i] - expected[i]) > 5e-4f)
+            throw std::runtime_error("Vulkan full attention+MLP layer differs at " + std::to_string(i) +
+                ": GPU=" + std::to_string(full_layer->output[i]) + ", CPU=" + std::to_string(expected[i]));
+    }
+    require(backend->queue_submission_count() == 1 && backend->fence_wait_count() == 1,
+            "Vulkan full attention+MLP layer must use one queue submission and fence");
 }
 
 void test_vulkan_scalar_weight_types() {

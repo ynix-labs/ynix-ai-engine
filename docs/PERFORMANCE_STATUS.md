@@ -330,3 +330,16 @@ O shader novo foi comparado em teste sintético com `cpu_matvec`, `cpu_rms_norm`
 As esperas caíram em 36 por forward, uma a menos por cada uma das 36 camadas; as esperas de prefill ficaram em 255 (Qwen3) e 251 (Qwen2.5). As taxas de decode são amostras únicas e não demonstram ganho estável de velocidade. Permanecem 73 esperas por forward: uma para o bloco atenção+O em cada camada, uma para o MLP fundido em cada camada e uma para logits. Residual, RMSNorm de entrada e saída, MLP final da camada, além de logits, ainda fazem a engine voltar à CPU. O caminho fundido é usado só para decode Qwen2/Qwen3 quando a requisição prevê pelo menos 64 tokens; prefill, Qwen3.5, contexto fora do limite ou recusa por orçamento usam os caminhos já existentes.
 
 Com `--gpu-memory-limit-mib 1`, o Qwen2.5 recusou o cache de pesos Vulkan, usou o caminho CPU e ainda gerou os mesmos onze IDs até EOS (`42719 1953 0 45674 1133 704 86059 277 24709 73158 30`).
+
+### Camada de decode completa no mesmo submit — 20/12/2026
+
+Ampliei a fusão para incluir, depois da atenção+O, soma residual, RMSNorm de entrada do FFN, gate/up, SiLU, down e a segunda soma residual. Todos os kernels ficam no mesmo command buffer; a fence só ocorre quando o hidden final da camada precisa voltar ao host para iniciar a próxima. O KV cache continua device-local e K/V transformados também são copiados para a sombra CPU no mesmo submit, mantendo fallback coerente. A nova etapa não se aplica ao prefill, Qwen3.5 ou sequências previstas abaixo de 64 tokens.
+
+O teste Vulkan sintético compara a camada completa com os operadores CPU, incluindo QKV, bias, QK-Norm, RoPE, atenção causal, residuals, RMSNorm e SwiGLU; uma chamada usa uma submissão e uma espera. Na RX 580, comparei o binário anterior à fusão QKV (`c094fb6`) com o build atual, `Oi`, limite 64, uma rodada por modelo:
+
+| Modelo | IDs greedy até EOS | Decode waits antes → depois | Esperas/forward antes → depois | Decode tokens/s antes → depois |
+|---|---|---:|---:|---:|
+| Huihui Qwen3 4B Q4_K_M | iguais: `81096 0 26525 232 45674 39486 30 26525 232` | 981 → 333 | 109 → 37 | 5,07 → 5,27 |
+| Qwen2.5 Coder 3B Q4_K_M | iguais: `42719 1953 0 45674 1133 704 86059 277 24709 73158 30` | 1.199 → 407 | 109 → 37 | 6,86 → 6,93 |
+
+As esperas de prefill ficaram em 255 (Qwen3) e 251 (Qwen2.5). As taxas de decode são amostras únicas e não comprovam aceleração estável. Cada uma das 36 camadas agora espera uma vez pelo hidden final; os logits ainda exigem uma espera adicional. Embedding, RMSNorm antes de QKV e preparação da próxima camada ainda usam o host, portanto o objetivo de uma só fence no forward inteiro não foi atingido. Com `--gpu-memory-limit-mib 1`, o Qwen2.5 voltou ao fallback CPU e repetiu os mesmos onze IDs. Build Release e `ctest` passaram com Vulkan ativo e com ICD indisponível.
