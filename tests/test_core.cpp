@@ -515,6 +515,45 @@ void test_vulkan_causal_attention_and_output_projection() {
     require(backend->weight_upload_submission_count() == 1,
             "Vulkan attention output weights were not uploaded with their first projection");
 
+    // Exercise the exact prefill split used when a prompt crosses the
+    // 128-token dispatch limit. The second call must attend to the full prefix
+    // copied by the first call, including the newly appended token at 128.
+    backend->reset_kv_cache();
+    ynix_ai_engine::CpuKvCache boundary_reference(1, 129, query_heads, kv_heads, head_dimension);
+    std::vector<float> boundary_queries(129 * query_width);
+    std::vector<float> boundary_keys(129 * kv_width);
+    std::vector<float> boundary_values(129 * kv_width);
+    for (std::size_t i = 0; i < boundary_queries.size(); ++i)
+        boundary_queries[i] = std::sin(static_cast<float>(i) * 0.013f);
+    for (std::size_t i = 0; i < boundary_keys.size(); ++i) {
+        boundary_keys[i] = std::cos(static_cast<float>(i) * 0.017f);
+        boundary_values[i] = std::sin(static_cast<float>(i) * 0.019f) * 0.5f;
+    }
+    for (std::size_t token = 0; token < boundary_queries.size() / query_width; ++token)
+        boundary_reference.append(0, token,
+            std::span<const float>(boundary_keys).subspan(token * kv_width, kv_width),
+            std::span<const float>(boundary_values).subspan(token * kv_width, kv_width));
+    for (const auto [position, count] : {std::pair<std::size_t, std::size_t>{0, 128}, {128, 1}}) {
+        const auto outputs = backend->try_attention_output_batch(
+            0, position, 129, count, query_heads, kv_heads, head_dimension,
+            std::span<const float>(boundary_queries).subspan(position * query_width, count * query_width),
+            std::span<const float>(boundary_keys).subspan(position * kv_width, count * kv_width),
+            std::span<const float>(boundary_values).subspan(position * kv_width, count * kv_width),
+            projection, weight_bytes);
+        require(outputs.has_value(), "Vulkan attention failed across the 128-token prefill boundary");
+        for (std::size_t token = 0; token < count; ++token) {
+            const auto absolute_position = position + token;
+            std::vector<float> attended(query_width);
+            boundary_reference.attend(0, absolute_position,
+                std::span<const float>(boundary_queries).subspan(absolute_position * query_width, query_width),
+                attended);
+            const auto expected = ynix_ai_engine::cpu_matvec(projection, weight_bytes, attended);
+            for (std::size_t i = 0; i < query_width; ++i)
+                near((*outputs)[token * query_width + i], expected[i], 2e-4f,
+                     "Vulkan causal attention lost prefix data across the 128-token boundary");
+        }
+    }
+
     // A later request may reserve a larger context. The cache is reset between
     // generations, so it can safely grow before the first token of that request.
     backend->reset_kv_cache();
@@ -827,6 +866,81 @@ void test_vulkan_fused_qkv_attention() {
     }
     require(backend->queue_submission_count() == 1 && backend->fence_wait_count() == 1,
             "Vulkan batched QKV-attention+MLP must use one queue submission and fence");
+    backend->reset_kv_cache();
+    constexpr std::size_t boundary_tokens = 129;
+    std::vector<float> boundary_queries(boundary_tokens * query_width);
+    std::vector<float> boundary_keys(boundary_tokens * kv_width);
+    std::vector<float> boundary_values(boundary_tokens * kv_width);
+    std::vector<float> boundary_residuals(boundary_tokens * output_width);
+    for (std::size_t i = 0; i < boundary_queries.size(); ++i)
+        boundary_queries[i] = std::sin(static_cast<float>(i) * 0.013f);
+    for (std::size_t i = 0; i < boundary_keys.size(); ++i) {
+        boundary_keys[i] = std::cos(static_cast<float>(i) * 0.017f);
+        boundary_values[i] = std::sin(static_cast<float>(i) * 0.019f) * 0.5f;
+    }
+    for (std::size_t i = 0; i < boundary_residuals.size(); ++i)
+        boundary_residuals[i] = std::cos(static_cast<float>(i) * 0.021f) * 0.2f;
+    ynix_ai_engine::CpuKvCache boundary_reference(1, boundary_tokens, query_heads, kv_heads, head_dimension);
+    for (std::size_t token = 0; token < boundary_tokens; ++token)
+        boundary_reference.append(0, token,
+            std::span<const float>(boundary_keys).subspan(token * kv_width, kv_width),
+            std::span<const float>(boundary_values).subspan(token * kv_width, kv_width));
+    for (const auto [position, count] : {std::pair<std::size_t, std::size_t>{0, 128}, {128, 1}}) {
+        const auto output = backend->try_attention_output_batch(
+            0, position, boundary_tokens, count, query_heads, kv_heads, head_dimension,
+            std::span<const float>(boundary_queries).subspan(position * query_width, count * query_width),
+            std::span<const float>(boundary_keys).subspan(position * kv_width, count * kv_width),
+            std::span<const float>(boundary_values).subspan(position * kv_width, count * kv_width),
+            o_tensor, o_weights);
+        require(output.has_value(), "Vulkan attention+projection failed without the MLP across 128 tokens");
+        for (std::size_t token = 0; token < count; ++token) {
+            const auto absolute = position + token;
+            std::vector<float> attended(query_width);
+            boundary_reference.attend(0, absolute,
+                std::span<const float>(boundary_queries).subspan(absolute * query_width, query_width), attended);
+            const auto expected = ynix_ai_engine::cpu_matvec(o_tensor, o_weights, attended);
+            for (std::size_t i = 0; i < output_width; ++i)
+                near((*output)[token * output_width + i], expected[i], 2e-4f,
+                     "Vulkan attention+projection differs before fused MLP at 128-token boundary");
+        }
+    }
+    backend->reset_kv_cache();
+    for (const auto [position, count] : {std::pair<std::size_t, std::size_t>{0, 128}, {128, 1}}) {
+        const auto residual_chunk = std::span<const float>(boundary_residuals).subspan(
+            position * output_width, count * output_width);
+        const ynix_ai_engine::VulkanFfnRequest boundary_ffn{residual_chunk, ffn_norm, ffn_requests, 1e-6f};
+        const auto output = backend->try_attention_output_batch(
+            0, position, boundary_tokens, count, query_heads, kv_heads, head_dimension,
+            std::span<const float>(boundary_queries).subspan(position * query_width, count * query_width),
+            std::span<const float>(boundary_keys).subspan(position * kv_width, count * kv_width),
+            std::span<const float>(boundary_values).subspan(position * kv_width, count * kv_width),
+            o_tensor, o_weights, &boundary_ffn);
+        const auto failure_message = "Vulkan fused attention+MLP failed at position " + std::to_string(position);
+        require(output.has_value(), failure_message.c_str());
+        for (std::size_t token = 0; token < count; ++token) {
+            const auto absolute = position + token;
+            std::vector<float> attended(query_width);
+            boundary_reference.attend(0, absolute,
+                std::span<const float>(boundary_queries).subspan(absolute * query_width, query_width), attended);
+            auto expected = ynix_ai_engine::cpu_matvec(o_tensor, o_weights, attended);
+            const auto residual = std::span<const float>(boundary_residuals).subspan(
+                absolute * output_width, output_width);
+            for (std::size_t i = 0; i < output_width; ++i) expected[i] += residual[i];
+            auto normalized = expected;
+            ynix_ai_engine::cpu_rms_norm(normalized, ffn_norm, 1e-6f);
+            auto gate = ynix_ai_engine::cpu_matvec(gate_tensor, gate_weights, normalized);
+            auto up = ynix_ai_engine::cpu_matvec(up_tensor, up_weights, normalized);
+            ynix_ai_engine::cpu_silu(gate);
+            for (std::size_t i = 0; i < intermediate_width; ++i) gate[i] *= up[i];
+            const auto down = ynix_ai_engine::cpu_matvec(down_tensor, down_weights, gate);
+            for (std::size_t i = 0; i < output_width; ++i) {
+                const auto mismatch = "Vulkan fused attention+MLP differs at position " +
+                    std::to_string(absolute) + ", value " + std::to_string(i);
+                near((*output)[token * output_width + i], expected[i] + down[i], 7e-4f,
+                     mismatch.c_str());
+            }
+        }
+    }
 }
 
 void test_vulkan_qwen_decode_chain() {

@@ -2,7 +2,7 @@
 
 [← README](../README.md) · [Roadmap v1.0](../ROADMAP.md) · [Desempenho](PERFORMANCE_STATUS.md) · [Validação numérica](NUMERICAL_VALIDATION.md)
 
-> **Estado do produto:** em desenvolvimento · **v1.0:** não concluída · **próxima meta técnica:** localizar e corrigir a divergência numérica do prefill Vulkan em prompts longos.
+> **Estado do produto:** em desenvolvimento · **v1.0:** não concluída · **próxima meta técnica:** validar logits por camada, fallback híbrido e contexto próximo a 4.096 após corrigir a rota MLP dividida.
 
 ![Painel visual de progresso: estágios do projeto e redução de esperas Vulkan](assets/progress-dashboard.svg)
 
@@ -13,10 +13,10 @@ O indicador visual acompanha o estágio de desenvolvimento; não é um percentua
 | Etapa | Situação | Evidência atual | Próxima entrega |
 |---|---|---|---|
 | **01 · GGUF, memória e tokenizer** | 🟡 **EM ANDAMENTO** | GGUF v2/v3, mapeamento dos pesos e validação estrutural; 69/69 sequências de IDs numa amostra de três tokenizadores. | Cobertura diferencial mais ampla e fechar todos os limites de memória. |
-| **02 · Forward, KV cache e geração** | 🟡 **EM ANDAMENTO** | Qwen3 e Qwen2.5 coincidem com referência em `Oi`; Qwen3 CPU-only também coincidiu em oito IDs num prompt ChatML de 137 tokens. Vulkan automático divergiu no primeiro ID no mesmo prompt. O comparador agora valida os IDs efetivos formatados pelo runtime. | Localizar e corrigir a diferença numérica entre prefill GPU e CPU em sequência longa. |
-| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | Decode Qwen2/Qwen3 usa uma espera/forward; GEMV Q4_K melhorou decode em cinco modelos Q4 (6–29%); Q5_K e Q6_K pareados acrescentaram +30% e +43% no Qwen3 4B; Q8_0 coincidiu com referência até EOS (sem kernel pareado); BF16 híbrido ganhou +8% com leitura pareada; fixture F16/BF16 passou. Trace longo atualizado mostra RMSE hidden `0,00154` na camada 0 e `0,04105` na camada 1, e IDs/logits divergentes entre Vulkan e CPU. | Localizar a primeira operação divergente no prefill GPU e revalidar fallback híbrido. |
+| **02 · Forward, KV cache e geração** | 🟡 **EM ANDAMENTO** | Comparador verifica IDs efetivos. Após corrigir o stride gate/up do prefill dividido, oito IDs coincidiram com `llama-server` Vulkan no Qwen3 4B a 129, 137, 512 e 1.016 tokens, inclusive com cache híbrido de 1.024 MiB a 129 tokens; Qwen2.5 Coder 3B coincidiu a 129 tokens. | Validar logits por posição, mais tokens até EOS e contexto próximo a 4.096. |
+| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | Decode Qwen2/Qwen3 usa uma espera/forward; GEMV Q4_K melhorou decode em cinco modelos Q4 (6–29%); Q5_K e Q6_K pareados acrescentaram +30% e +43%; Q8_0 e BF16 têm cobertura parcial. Fixture sintético cobre attention+MLP na fronteira 128+1. | Revalidar limites de VRAM e fallback híbrido em contexto longo; ampliar cobertura de quantizações. |
 | **04 · Prefill em lote** | 🟠 **EM VALIDAÇÃO** | QKV em lote, Q/K norm, RoPE, atenção causal, projeção O e MLP fundidos numa submissão por layer para blocos de até 128 tokens; fixture sintético compara três tokens com CPU numa submissão. Nos modelos-alvo de 36 layers, as esperas caíram de 73 para 37 e o prefill subiu 33%/31% nas cinco rodadas aquecidas. Qwen3 coincidiu com referência por 128 IDs; Qwen2.5 até EOS. Qwen3 0.6B/1.7B medidos após fusão; contextos 512–4.096 tokens ainda sem validação pós-fusão. | Otimizar QKV/QK norm/RoPE e medir contextos 512, 1.024 e próximos de 4.096 tokens. |
-| **05 · Testes, referência e documentação** | 🟡 **EM ANDAMENTO** | Build Release e CTest passaram com Vulkan ativo e ICD inválido; trace por layer e verificação de IDs efetivos do prompt agora cobrem o caso longo. | Localizar a operação que amplifica o erro e medir cobertura adicional de formatos/contextos. |
+| **05 · Testes, referência e documentação** | 🟡 **EM ANDAMENTO** | Build Release e CTest passaram com Vulkan ativo e ICD inválido; fixture compara CPU/GPU na fronteira de 128 tokens e geração diferencial cobre prompts até 1.016 tokens. | Comparar logits/estados após a correção e validar 4.096 tokens sob limites Vulkan. |
 | **06 · API e release v1.0** | ⚪ **PENDENTE** | CLI, servidor HTTP e SSE já existem. | Fechar todos os critérios do roadmap e validar instalação, API, streaming e build reproduzível. |
 
 ## 📊 Marco de desempenho medido

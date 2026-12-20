@@ -1780,7 +1780,10 @@ struct VulkanBackend::Impl {
                 vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, prefill_pipeline);
                 for (std::size_t projection = 0; projection < 2; ++projection) {
                     const auto& tensor = *ffn->projections[projection].tensor;
-                    const auto input_stride = 2 * rows;
+                    // The activation descriptor already starts at the normalized
+                    // half of qkv_workspace, so its logical token stride is one
+                    // hidden row rather than the full residual+normalized pair.
+                    const auto input_stride = rows;
                     const std::array<std::uint32_t, 8> parameters{
                         static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(ffn_rows[projection]),
                         tensor.type, static_cast<std::uint32_t>(projection * intermediate_width),
