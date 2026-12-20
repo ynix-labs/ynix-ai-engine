@@ -104,3 +104,5 @@ Cada marco estável será publicado em commits no repositório público `ynix-la
 **Prefill Qwen3 4B/4.000 tokens com lote 256 (20/12/2026):** seis rodadas (primeira separada) mediram 12,54 tok/s aquecidos, ante 11,16 com lote 128 (+12,4%), e metade das esperas (577 contra 1.153). O decode ficou em 3,56 tok/s. IDs greedy iguais à referência Vulkan. Comparado com a série pareada `llama-server`, isso equivale a 9,4% do prefill e 23,1% do decode, muito abaixo da meta de 90%; sistema concorrente ativo durante a medição.
 
 **Tile de prefill 4×1 rejeitado (20/12/2026):** no Qwen3 4B/512, tile 4×1 mediu 18,15 tok/s aquecidos contra 26,40 no 16×1; 28 VGPR/2 KiB LDS contra 52 VGPR/8 KiB. O menor consumo de recursos não compensou a perda de throughput. Tile 16×1 restaurado e CTest aprovado com Vulkan e CPU-only.
+
+**Tile de prefill 8×1 também rejeitado (20/12/2026):** Qwen3 4B/512 mediu 24,19 tok/s contra 26,40 no 16×1 (−8,4%), embora usasse 36 VGPR/4 KiB LDS contra 52 VGPR/8 KiB. Mantive o tile 16×1; IDs repetíveis e CTest passou após restaurar a configuração padrão.

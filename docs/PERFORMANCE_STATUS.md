@@ -605,3 +605,5 @@ Completei a comparação longa no Qwen3 4B Q4_K_M: prompt efetivo de 4.000 token
 ### Tile de prefill 4×1 — experimento rejeitado — 20/12/2026
 
 No mesmo `build-gcc`, com decode 8×1, lote 256, Qwen3 4B Q4_K_M, prompt efetivo de 512 tokens e seis rodadas, o prefill 4×1 mediu **18,15 tok/s** aquecidos (17,93–18,52), contra **26,40** no 16×1 (+45% para 16×1). Decode foi 6,32 tok/s contra 6,52 na série 16×1; ambos tiveram 73 esperas de prefill e IDs greedy estáveis. O driver informou 28 VGPR/2 KiB LDS para 4×1, contra 52 VGPR/8 KiB para 16×1, sem scratch. Menos uso de registradores/LDS não compensou a menor taxa; rejeitei 4×1. Restaurei o tile 16×1, reconstruí e CTest passou com Vulkan e ICD inválido. O teste ocorreu sob carga concorrente do sistema.
+
+No mesmo protocolo e build, o tile 8×1 mediu **24,19 tok/s** aquecidos (23,89–24,49), contra 26,40 no 16×1 (−8,4%). Decode foi 6,64 tok/s nessa série; os oito IDs foram estáveis. O driver reportou 36 VGPR/4 KiB LDS, contra 52 VGPR/8 KiB no 16×1, sem scratch. O menor tile reduziu recursos, mas também reduziu prefill; mantive 16×1. Build reconstruído na configuração padrão e CTest passou em Vulkan e CPU-only.

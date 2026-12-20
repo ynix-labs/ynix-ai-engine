@@ -62,3 +62,5 @@ O lote de prefill Vulkan agora é de 256 tokens. No Qwen3 4B/512 reduziu esperas
 Em Qwen3 4B/4.000 tokens, o lote 256 cortou esperas pela metade (1.153→577) e elevou prefill mediano de 11,16 para 12,54 tok/s (+12,4%) em seis rodadas. Decode: 3,56 tok/s; IDs iguais à referência Vulkan. A engine ainda está muito abaixo dos 90% da referência (9,4% prefill, 23,1% decode), com atividade concorrente durante as medições.
 
 Teste de tile 4×1 no Qwen3 4B/512: 18,15 tok/s contra 26,40 no 16×1; rejeitado. Tile 16×1 restaurado e CTest passou com Vulkan e CPU-only.
+
+Teste de tile 8×1: 24,19 tok/s (−8,4% vs. 16×1), também rejeitado. Recursos Vulkan caíram, throughput também; tile 16×1 restaurado e validado.
