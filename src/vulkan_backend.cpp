@@ -81,6 +81,8 @@ struct VulkanBackend::Impl {
     std::array<VkDescriptorSet, 429> chain_descriptor_sets{};
     std::array<VkDescriptorSet, 39> chain_input_norm_descriptor_sets{};
     VkDescriptorSet initial_norm_descriptor_set{VK_NULL_HANDLE};
+    VkDescriptorSet final_norm_descriptor_set{VK_NULL_HANDLE};
+    std::array<VkDescriptorSet, 3> logits_descriptor_sets{};
     VkDescriptorSet attention_descriptor_set{VK_NULL_HANDLE};
     std::array<VkDescriptorSet, 39> chain_attention_descriptor_sets{};
     VkPipelineLayout pipeline_layout{VK_NULL_HANDLE};
@@ -114,6 +116,7 @@ struct VulkanBackend::Impl {
     std::array<Buffer, 39> chain_inputs;
     Buffer output;
     Buffer pair_output;
+    Buffer logits_output;
     Buffer temporary;
     Buffer qkv_workspace;
     Buffer hidden_pair;
@@ -401,9 +404,9 @@ struct VulkanBackend::Impl {
         vkDestroyShaderModule(device, attention_shader, nullptr);
         check_vk(attention_pipeline_result, "vkCreateComputePipelines(attention)");
 
-        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2080};
+        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2096};
         VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pool_info.maxSets = 520;
+        pool_info.maxSets = 524;
         pool_info.poolSizeCount = 1;
         pool_info.pPoolSizes = &pool_size;
         check_vk(vkCreateDescriptorPool(device, &pool_info, nullptr, &descriptor_pool), "vkCreateDescriptorPool");
@@ -435,6 +438,17 @@ struct VulkanBackend::Impl {
         initial_norm_set_info.pSetLayouts = &descriptor_layout;
         check_vk(vkAllocateDescriptorSets(device, &initial_norm_set_info, &initial_norm_descriptor_set),
                  "vkAllocateDescriptorSets(initial norm)");
+        std::array<VkDescriptorSetLayout, 4> final_layouts{
+            descriptor_layout, descriptor_layout, descriptor_layout, descriptor_layout};
+        std::array<VkDescriptorSet, 4> final_sets{};
+        VkDescriptorSetAllocateInfo final_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        final_set_info.descriptorPool = descriptor_pool;
+        final_set_info.descriptorSetCount = static_cast<std::uint32_t>(final_sets.size());
+        final_set_info.pSetLayouts = final_layouts.data();
+        check_vk(vkAllocateDescriptorSets(device, &final_set_info, final_sets.data()),
+                 "vkAllocateDescriptorSets(final decode)");
+        final_norm_descriptor_set = final_sets[0];
+        std::copy_n(final_sets.begin() + 1, logits_descriptor_sets.size(), logits_descriptor_sets.begin());
         VkDescriptorSetAllocateInfo attention_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         attention_set_info.descriptorPool = descriptor_pool;
         std::array<VkDescriptorSetLayout, 40> attention_layouts{};
@@ -466,6 +480,7 @@ struct VulkanBackend::Impl {
         for (auto& buffer : chain_inputs) destroy_buffer(buffer);
         destroy_buffer(output);
         destroy_buffer(pair_output);
+        destroy_buffer(logits_output);
         destroy_buffer(temporary);
         destroy_buffer(qkv_workspace);
         destroy_buffer(hidden_pair);
@@ -2141,7 +2156,9 @@ struct VulkanBackend::Impl {
         std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
         float rms_norm_epsilon, float rope_frequency_base,
         std::span<const float> first_residual,
-        std::span<const VulkanDecodeLayerRequest> layers) {
+        std::span<const VulkanDecodeLayerRequest> layers,
+        bool calculate_logits, std::span<const float> output_norm,
+        const VulkanMatVecRequest* logits_projection) {
         if (layers.size() < 2 || layers.size() > 40 || query_heads == 0 || kv_heads == 0 ||
             query_heads % kv_heads != 0 || head_dimension == 0 || head_dimension > 128 ||
             head_dimension % 2 != 0 || max_context == 0 || max_context > 4096 ||
@@ -2181,10 +2198,15 @@ struct VulkanBackend::Impl {
             std::size_t residual_offset{};
             std::size_t ffn_norm_offset{};
             std::size_t attention_norm_offset{};
+            std::size_t output_norm_offset{};
             std::size_t host_bytes{};
         };
         std::vector<PreparedLayer> prepared(hidden_layer_count);
-        std::vector<WeightUploadRequest> all_uploads(projection_count * hidden_layer_count);
+        std::vector<WeightUploadRequest> all_uploads(
+            projection_count * hidden_layer_count + (calculate_logits ? 1 : 0));
+        std::size_t logits_rows = 0;
+        std::size_t logits_row_bytes = 0;
+        std::size_t logits_rows_per_dispatch = 0;
         const auto max_range = static_cast<std::size_t>(properties.limits.maxStorageBufferRange);
         const auto row_bytes_for = [](std::uint32_t type, std::size_t width) -> std::size_t {
             const auto block_width = type == 8 ? std::size_t{32} :
@@ -2202,6 +2224,37 @@ struct VulkanBackend::Impl {
                 q_width > std::numeric_limits<std::size_t>::max() - 2 * kv_width) return std::nullopt;
             const auto packed_width = q_width + 2 * kv_width;
             std::size_t max_intermediate_width = 0;
+            if (calculate_logits) {
+                if (output_norm.size() != hidden_width || !logits_projection || !logits_projection->tensor ||
+                    logits_projection->tensor->dimensions.size() < 2 ||
+                    logits_projection->tensor->dimensions[0] != hidden_width ||
+                    !supported_type(logits_projection->tensor->type)) return std::nullopt;
+                std::uint64_t rows64 = 1;
+                for (std::size_t dimension = 1; dimension < logits_projection->tensor->dimensions.size(); ++dimension) {
+                    if (logits_projection->tensor->dimensions[dimension] == 0 ||
+                        rows64 > UINT64_MAX / logits_projection->tensor->dimensions[dimension]) return std::nullopt;
+                    rows64 *= logits_projection->tensor->dimensions[dimension];
+                }
+                logits_row_bytes = row_bytes_for(logits_projection->tensor->type, hidden_width);
+                if (rows64 == 0 || rows64 > UINT32_MAX || logits_row_bytes == 0 ||
+                    rows64 > logits_projection->weights.size() / logits_row_bytes ||
+                    rows64 > max_range / sizeof(float)) return std::nullopt;
+                logits_rows = static_cast<std::size_t>(rows64);
+                const auto alignment = std::max<VkDeviceSize>(1, properties.limits.minStorageBufferOffsetAlignment);
+                const auto period = static_cast<std::size_t>(alignment /
+                    std::gcd<VkDeviceSize>(alignment, static_cast<VkDeviceSize>(logits_row_bytes)));
+                logits_rows_per_dispatch = std::min<std::size_t>(
+                    static_cast<std::size_t>(max_range / logits_row_bytes),
+                    properties.limits.maxComputeWorkGroupCount[0]);
+                logits_rows_per_dispatch -= logits_rows_per_dispatch % period;
+                if (logits_rows_per_dispatch == 0 ||
+                    (logits_rows + logits_rows_per_dispatch - 1) / logits_rows_per_dispatch >
+                        logits_descriptor_sets.size()) return std::nullopt;
+                all_uploads.back() = {logits_projection->weights.data(),
+                    logits_projection->weights.first(logits_rows * logits_row_bytes)};
+            } else if (!output_norm.empty() || logits_projection != nullptr) {
+                return std::nullopt;
+            }
 
             for (std::size_t layer_slot = 0; layer_slot < hidden_layer_count; ++layer_slot) {
                 const auto& request = layers[layer_slot];
@@ -2306,11 +2359,16 @@ struct VulkanBackend::Impl {
                 item.residual_offset = residual_offset;
                 item.attention_norm_offset = residual_offset + hidden_width;
                 item.ffn_norm_offset = item.attention_norm_offset + hidden_width;
+                item.output_norm_offset = item.ffn_norm_offset + hidden_width;
                 if (item.auxiliary_offset > max_range / sizeof(float) ||
                     item.auxiliary_size > max_range / sizeof(float) - item.auxiliary_offset ||
-                    item.ffn_norm_offset > max_range / sizeof(float) - hidden_width) return std::nullopt;
+                    item.output_norm_offset > max_range / sizeof(float) -
+                        (calculate_logits && layer_slot + 1 == hidden_layer_count ? hidden_width : 0))
+                    return std::nullopt;
 
-                item.host_values.assign(hidden_width + item.auxiliary_size + 3 * hidden_width, 0.0f);
+                const auto host_value_count = item.output_norm_offset +
+                    (calculate_logits && layer_slot + 1 == hidden_layer_count ? hidden_width : 0);
+                item.host_values.assign(host_value_count, 0.0f);
                 if (layer_slot == 0) {
                     std::copy(first_residual.begin(), first_residual.end(),
                               item.host_values.begin() + static_cast<std::ptrdiff_t>(item.residual_offset));
@@ -2339,6 +2397,9 @@ struct VulkanBackend::Impl {
                 const auto ffn_norm_offset = item.ffn_norm_offset;
                 std::copy(request.ffn_norm.begin(), request.ffn_norm.end(),
                           item.host_values.begin() + static_cast<std::ptrdiff_t>(ffn_norm_offset));
+                if (calculate_logits && layer_slot + 1 == hidden_layer_count)
+                    std::copy(output_norm.begin(), output_norm.end(),
+                              item.host_values.begin() + static_cast<std::ptrdiff_t>(item.output_norm_offset));
                 item.ffn_norm_offset = ffn_norm_offset;
                 item.host_bytes = item.host_values.size() * sizeof(float);
                 if (item.host_bytes > max_range || item.qkv_bytes > max_range || item.q_bytes > max_range ||
@@ -2356,6 +2417,8 @@ struct VulkanBackend::Impl {
                     item.auxiliary_size != prepared[0].auxiliary_size) return std::nullopt;
             if (prepared[0].kv_bytes > max_range / (2 * (hidden_layer_count - 1))) return std::nullopt;
             const auto chain_result_bytes = 2 * prepared[0].kv_bytes * (hidden_layer_count - 1);
+            const auto logits_bytes = logits_rows * sizeof(float);
+            if (calculate_logits && logits_bytes > max_range) return std::nullopt;
 
             std::size_t required_weight_bytes = 0;
             for (const auto& upload : all_uploads) {
@@ -2397,6 +2460,7 @@ struct VulkanBackend::Impl {
                 ensure_host_buffer(chain_inputs[slot - 1], prepared[slot].host_bytes);
             ensure_host_buffer(output, final_bytes);
             ensure_host_buffer(pair_output, chain_result_bytes);
+            if (calculate_logits) ensure_host_buffer(logits_output, logits_bytes);
             ensure_device_buffer(qkv_workspace,
                 std::max(prepared[0].qkv_bytes, 2 * hidden_bytes));
             ensure_device_buffer(temporary,
@@ -2504,6 +2568,30 @@ struct VulkanBackend::Impl {
                     {hidden_output.handle, 0, hidden_bytes},
                     {host_buffer.handle, 0, item.host_bytes}};
                 write_set(sets[10], add_infos);
+            }
+            if (calculate_logits) {
+                const auto last_slot = hidden_layer_count - 1;
+                auto& final_host = last_slot == 0 ? input : chain_inputs[last_slot - 1];
+                const auto& final_item = prepared[last_slot];
+                const VkDescriptorBufferInfo final_norm_infos[4]{
+                    {output.handle, 0, hidden_bytes},
+                    {final_host.handle, 0, final_item.host_bytes},
+                    {qkv_workspace.handle, 0, hidden_bytes},
+                    {final_host.handle, 0, final_item.host_bytes}};
+                write_set(final_norm_descriptor_set, final_norm_infos);
+                const auto& logits_weights = *uploaded.back();
+                const auto chunk_count = (logits_rows + logits_rows_per_dispatch - 1) /
+                    logits_rows_per_dispatch;
+                for (std::size_t chunk = 0; chunk < chunk_count; ++chunk) {
+                    const auto first_row = chunk * logits_rows_per_dispatch;
+                    const auto row_count = std::min(logits_rows_per_dispatch, logits_rows - first_row);
+                    const VkDescriptorBufferInfo logits_infos[4]{
+                        {logits_weights.handle, first_row * logits_row_bytes, row_count * logits_row_bytes},
+                        {qkv_workspace.handle, 0, hidden_bytes},
+                        {logits_output.handle, 0, logits_bytes},
+                        {final_host.handle, 0, final_item.host_bytes}};
+                    write_set(logits_descriptor_sets[chunk], logits_infos);
+                }
             }
             for (std::size_t slot = 1; slot < hidden_layer_count; ++slot) {
                 const VkDescriptorBufferInfo input_norm_infos[4]{
@@ -2770,10 +2858,56 @@ struct VulkanBackend::Impl {
                 record_layer(slot);
             }
 
-            std::array<VkBufferMemoryBarrier, 2> result_barriers{};
-            const std::array<VkBuffer, 2> result_buffers{output.handle, pair_output.handle};
-            const std::array<VkDeviceSize, 2> result_sizes{final_bytes, chain_result_bytes};
+            if (calculate_logits) {
+                VkMemoryBarrier final_hidden_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                final_hidden_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                final_hidden_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &final_hidden_barrier,
+                                     0, nullptr, 0, nullptr);
+                vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, residual_rms_pipeline);
+                vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
+                                        0, 1, &final_norm_descriptor_set, 0, nullptr);
+                const std::array<std::uint32_t, 8> final_norm_parameters{
+                    static_cast<std::uint32_t>(hidden_width), 0,
+                    static_cast<std::uint32_t>(prepared.back().output_norm_offset),
+                    std::bit_cast<std::uint32_t>(rms_norm_epsilon), 4, 0, 0, 0};
+                vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                   0, sizeof(final_norm_parameters), final_norm_parameters.data());
+                vkCmdDispatch(command_buffer, 1, 1, 1);
+                VkMemoryBarrier final_norm_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                final_norm_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                final_norm_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &final_norm_barrier,
+                                     0, nullptr, 0, nullptr);
+                vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+                const auto& tensor = *logits_projection->tensor;
+                const auto chunk_count = (logits_rows + logits_rows_per_dispatch - 1) /
+                    logits_rows_per_dispatch;
+                for (std::size_t chunk = 0; chunk < chunk_count; ++chunk) {
+                    const auto first_row = chunk * logits_rows_per_dispatch;
+                    const auto row_count = std::min(logits_rows_per_dispatch, logits_rows - first_row);
+                    const auto set = logits_descriptor_sets[chunk];
+                    vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
+                                            0, 1, &set, 0, nullptr);
+                    const std::array<std::uint32_t, 8> logits_parameters{
+                        static_cast<std::uint32_t>(hidden_width), static_cast<std::uint32_t>(row_count),
+                        tensor.type, static_cast<std::uint32_t>(first_row),
+                        static_cast<std::uint32_t>(logits_rows), 1, 0,
+                        static_cast<std::uint32_t>(hidden_width)};
+                    vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                       0, sizeof(logits_parameters), logits_parameters.data());
+                    vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(row_count), 1, 1);
+                }
+            }
+
+            std::array<VkBufferMemoryBarrier, 3> result_barriers{};
+            std::array<VkBuffer, 3> result_buffers{output.handle, pair_output.handle, logits_output.handle};
+            std::array<VkDeviceSize, 3> result_sizes{final_bytes, chain_result_bytes, logits_bytes};
+            const auto result_count = calculate_logits ? std::size_t{3} : std::size_t{2};
             for (std::uint32_t index = 0; index < result_barriers.size(); ++index) {
+                if (index >= result_count) break;
                 result_barriers[index].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
                 result_barriers[index].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
                 result_barriers[index].dstAccessMask = VK_ACCESS_HOST_READ_BIT;
@@ -2786,7 +2920,7 @@ struct VulkanBackend::Impl {
             vkCmdPipelineBarrier(command_buffer,
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr,
-                                 static_cast<std::uint32_t>(result_barriers.size()), result_barriers.data(), 0, nullptr);
+                                 static_cast<std::uint32_t>(result_count), result_barriers.data(), 0, nullptr);
             submit_commands();
             for (const auto& layer : layers) device_kv_caches[layer.layer].length = position + 1;
 
@@ -2803,6 +2937,10 @@ struct VulkanBackend::Impl {
                 result.keys[slot].assign(layer_values, layer_values + prepared[slot].kv_width);
                 result.values[slot].assign(layer_values + prepared[slot].kv_width,
                                            layer_values + 2 * prepared[slot].kv_width);
+            }
+            if (calculate_logits) {
+                const auto* logits_values = static_cast<const float*>(logits_output.mapped);
+                result.logits.assign(logits_values, logits_values + logits_rows);
             }
             return result;
         } catch (...) {
@@ -2901,9 +3039,12 @@ std::optional<VulkanDecodeChainResult> VulkanBackend::try_qwen_decode_chain(
     std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
     float rms_norm_epsilon, float rope_frequency_base,
     std::span<const float> first_residual,
-    std::span<const VulkanDecodeLayerRequest> layers) {
+    std::span<const VulkanDecodeLayerRequest> layers,
+    bool calculate_logits, std::span<const float> output_norm,
+    const VulkanMatVecRequest* logits_projection) {
     return impl_->qwen_decode_chain(position, max_context, query_heads, kv_heads, head_dimension,
-        rms_norm_epsilon, rope_frequency_base, first_residual, layers);
+        rms_norm_epsilon, rope_frequency_base, first_residual, layers,
+        calculate_logits, output_norm, logits_projection);
 }
 
 std::optional<std::vector<float>> VulkanBackend::try_swiglu_down(

@@ -751,14 +751,26 @@ void test_vulkan_qwen_decode_chain() {
         for (std::size_t i = 0; i < hidden; ++i) expected_hidden[i] += down[i];
     }
 
+    const ynix_ai_engine::TensorInfo head_tensor{"pair_head", {hidden, 7}, 0, 0};
+    const auto head_weights = make_weights(hidden * 7, 101);
+    const ynix_ai_engine::VulkanMatVecRequest head_projection{&head_tensor, head_weights};
+    const std::vector<float> output_norm{0.97f, 1.05f, 0.92f, 1.08f};
+    auto normalized_logits = expected_hidden;
+    ynix_ai_engine::cpu_rms_norm(normalized_logits, output_norm, 1e-6f);
+    const auto expected_logits = ynix_ai_engine::cpu_matvec(head_tensor, head_weights, normalized_logits);
+
     backend->reset_submission_counters();
     const auto actual = backend->try_qwen_decode_chain(0, 8, query_heads, kv_heads, head_dim,
-        1e-6f, 10000.0f, first_residual, requests);
+        1e-6f, 10000.0f, first_residual, requests, true, output_norm, &head_projection);
     require(actual.has_value(), "Vulkan Qwen decode chain did not execute");
     require(actual->output.size() == hidden, "Vulkan Qwen decode chain returned the wrong hidden width");
+    require(actual->logits.size() == expected_logits.size(), "Vulkan Qwen decode chain returned wrong logits width");
     for (std::size_t i = 0; i < hidden; ++i)
         near(actual->output[i], expected_hidden[i], 6e-4f,
              "Vulkan Qwen decode chain differs from sequential CPU reference");
+    for (std::size_t i = 0; i < expected_logits.size(); ++i)
+        near(actual->logits[i], expected_logits[i], 7e-4f,
+             "Vulkan Qwen decode chain logits differ from CPU reference");
     for (std::size_t i = 0; i < kv_heads * head_dim; ++i) {
         for (std::size_t layer = 0; layer < layers.size(); ++layer) {
             near(actual->keys[layer][i], expected_keys[layer][i], 3e-5f,

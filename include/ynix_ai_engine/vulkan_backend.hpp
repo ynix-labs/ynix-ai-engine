@@ -46,6 +46,7 @@ struct VulkanDecodeLayerRequest {
 
 struct VulkanDecodeChainResult {
     std::vector<float> output;
+    std::vector<float> logits;
     std::vector<std::vector<float>> keys;
     std::vector<std::vector<float>> values;
 };
@@ -119,7 +120,10 @@ public:
         std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
         float rms_norm_epsilon, float rope_frequency_base,
         std::span<const float> first_residual,
-        std::span<const VulkanDecodeLayerRequest> layers);
+        std::span<const VulkanDecodeLayerRequest> layers,
+        bool calculate_logits = false,
+        std::span<const float> output_norm = {},
+        const VulkanMatVecRequest* logits_projection = nullptr);
 
     // Runs gate/up projections, SwiGLU activation, and down for one or more token rows
     // in a single queue submission.

@@ -427,4 +427,10 @@ Com o mesmo prompt longo de 55 repetições de `teste` e oito tokens, as sequên
 | Huihui Qwen3 4B Q4_K_M | 7,85 (7,82–7,93) tok/s | 5,62 (5,56–5,70) tok/s | 2 |
 | Qwen2.5 Coder 3B Q4_K_M | 9,18 (9,14–9,20) tok/s | 7,33 (7,26–7,42) tok/s | 2 |
 
-As esperas caíram de 37 para duas por forward em todos os quatro modelos. Uma fence conclui a cadeia de layers e copia a sombra K/V; outra calcula logits após o hidden final voltar ao host. Estas taxas foram medidas com carga concorrente, portanto não estabelecem aceleração comparativa. O próximo alvo é fundir RMSNorm final e projeção do vocabulário na submissão de layers; também faltam medições sem concorrência e comparação `llama.cpp` sob entrada, contexto e protocolo iguais.
+As esperas caíram de 37 para duas por forward em todos os quatro modelos. Uma fence concluía a cadeia de layers e copiava a sombra K/V; outra calculava logits após o hidden final voltar ao host. Estas taxas foram medidas com carga concorrente, portanto não estabelecem aceleração comparativa.
+
+### RMSNorm final e logits na submissão Vulkan — 20/12/2026
+
+A RMSNorm final e a projeção do vocabulário agora são gravadas no command buffer da cadeia de layers. O GEMV do vocabulário é repartido em despachos que respeitam os limites Vulkan. O teste sintético de 36 layers compara hidden final, logits e todos os K/V com CPU e exige exatamente uma submissão e uma fence. Build Release e `ctest` passaram.
+
+Verifiquei os quatro modelos com prompt `teste ` repetido 55 vezes, oito tokens e três rodadas. Todos repetiram os IDs greedy nas rodadas, processaram atenção GPU e registraram zero tokens de atenção CPU e zero fallback. Cada decode mediu sete waits para sete forwards, isto é, uma espera por forward. Médias aquecidas (rodadas 2–3): Qwen3 0.6B 65,65 tok/s prefill e 26,63 decode; Qwen3 1.7B 20,42 e 12,20; Qwen3 4B 7,97 e 5,74; Qwen2.5 Coder 3B 9,34 e 7,34. As cargas foram feitas durante atividade concorrente e com apenas duas amostras aquecidas nesta etapa; não são comparação controlada nem mediana de cinco rodadas. A paridade explícita de logits pós-fusão contra CPU ainda precisa ser exercitada com os modelos reais; o fixture sintético cobre essa equivalência.

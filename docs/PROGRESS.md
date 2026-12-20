@@ -14,7 +14,7 @@ O indicador visual acompanha o estágio de desenvolvimento; não é um percentua
 |---|---|---|---|
 | **01 · GGUF, memória e tokenizer** | 🟡 **EM ANDAMENTO** | GGUF v2/v3, mapeamento dos pesos e validação estrutural; 69/69 sequências de IDs numa amostra de três tokenizadores. | Cobertura diferencial mais ampla e fechar todos os limites de memória. |
 | **02 · Forward, KV cache e geração** | 🟡 **EM ANDAMENTO** | Qwen3 e Qwen2.5 geram pela CLI; IDs greedy de `Oi` coincidem com a referência até EOS. KV incremental ativo. | Resolver diferenças de distribuição dos logits e ampliar prompts, posições, templates e geração longa. |
-| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | Cadeia de profundidade completa (até 40 layers), RMSNorm inicial no Vulkan e fixture numérico de 36 layers; duas esperas/forward, IDs longos iguais no CPU/GPU e zero fallback CPU nas cargas medidas. | Integrar logits à submissão e cobrir caminhos curtos, formatos e pressão de VRAM. |
+| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | Cadeia completa (até 40 layers), RMSNorm inicial/final e logits na mesma submissão; fixture de 36 layers compara hidden, logits e KV. Um wait/forward nos quatro modelos medidos, repetição greedy e zero fallback CPU. | Fazer cinco ou mais rodadas pós-fusão, provar paridade GPU/CPU, cobrir caminhos curtos, formatos e pressão de VRAM. |
 | **04 · Prefill em lote** | 🟠 **EM VALIDAÇÃO** | Lotes de até 128 tokens; fixture de 130 tokens coincide com execução incremental. O shader agora aceita tiles de até quatro linhas de saída e ativações; fixtures com 5 linhas passam. Os Qwen3 0.6B/1.7B preservaram 64 IDs entre tiles 1/2/4. | Não houve ganho consistente com linhas 2/4; tile 1 permanece padrão. Testar contextos próximos de 4.096 e continuar a otimização do kernel. |
 | **05 · Testes, referência e documentação** | 🟡 **EM ANDAMENTO** | Build Release e suíte automatizada passaram; comparadores CPU/GPU e scripts diferenciais estão disponíveis. | Localizar divergências por camada, aumentar cobertura de formatos e publicar medições reproduzíveis. |
 | **06 · API e release v1.0** | ⚪ **PENDENTE** | CLI, servidor HTTP e SSE já existem. | Fechar todos os critérios do roadmap e validar instalação, API, streaming e build reproduzível. |
@@ -29,20 +29,20 @@ Esta barra mede **somente a redução das esperas Vulkan no decode com atenção
 | IDs greedy até EOS em `Oi` | Qwen3: 9 · Qwen2.5: 11 | **9 / 11 iguais** | Repetíveis | ✅ Nos dois modelos-alvo |
 | Fallback de GEMV para CPU na rodada RX 580 | 0 | **0** | 0 | ✅ Na carga medida |
 
-O cálculo da barra é `(109 − 2) ÷ (109 − 1)`. Isso **não** representa a porcentagem concluída do produto. As duas esperas vêm da submissão de todas as camadas e da projeção de logits em uma segunda submissão. A meta é fundir logits na primeira. Veja as medições e limites em [Desempenho](PERFORMANCE_STATUS.md).
+O cálculo da barra é `(109 − 1) ÷ (109 − 1)`. Isso **não** representa a porcentagem concluída do produto. A cadeia de camadas, RMSNorm final e logits agora são concluídos em uma submissão/fence por forward nos quatro modelos Qwen2/Qwen3 validados. Veja as medições e limites em [Desempenho](PERFORMANCE_STATUS.md).
 
 ## 🔬 O que está comprovado
 
 - **Modelos-alvo:** `Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf` e `Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M.gguf` geram respostas pela CLI.
 - **Sequências greedy observadas:** Qwen3 `81096 0 26525 232 45674 39486 30 26525 232`; Qwen2.5 `42719 1953 0 45674 1133 704 86059 277 24709 73158 30`. Os IDs coincidem com a referência no prompt `Oi` até EOS.
-- **Decode Vulkan:** QKV, QK-Norm/RoPE, atenção, projeção O, residual/RMSNorm e MLP das camadas Qwen2/Qwen3 são encadeados em uma submissão por forward; o hidden state fica no device até a última camada. K/V ainda são copiados para a sombra CPU e o hidden final volta ao host antes da projeção de logits.
+- **Decode Vulkan:** QKV, QK-Norm/RoPE, atenção, projeção O, residual/RMSNorm e MLP das camadas Qwen2/Qwen3 são encadeados em uma submissão por forward; RMSNorm final e projeção de logits agora também rodam na mesma submissão. O hidden state fica no device até os logits. K/V ainda são copiados para a sombra CPU.
 - **Fallback:** uma geração Qwen2.5 com limite Vulkan de 1 MiB preservou os 11 IDs greedy até EOS pelo caminho CPU.
-- **Build e testes:** Build Release e `ctest` passaram com Vulkan ativo e com o ICD indisponível; fixture sintético compara saída e KV de 36 camadas encadeadas contra CPU e exige uma submissão.
+- **Build e testes:** Build Release e `ctest` passaram com Vulkan ativo e com o ICD indisponível; fixture sintético compara saída, logits e KV de 36 camadas encadeadas contra CPU e exige uma submissão/fence.
 - **Publicação:** a cadeia de profundidade completa está no commit [`a8cc001`](https://github.com/ynix-labs/ynix-ai-engine/commit/a8cc001) da branch `main`.
 
 ## 🧭 Próximos marcos
 
-1. Fundir a RMSNorm final e a projeção de logits na submissão de camadas para chegar a uma espera por forward, mantendo fallback e limites de VRAM.
+1. Revalidar com cinco ou mais rodadas aquecidas e comparar GPU/CPU após a fusão de RMSNorm final e logits; os quatro modelos cobertos agora registram uma espera por forward.
 2. Remover a cópia sombra do KV para a CPU sem perder o fallback híbrido.
 3. Levar embedding e RMSNorm de entrada da atenção para a GPU.
 4. Otimizar o tile 2D experimental do GEMM Q4_K/Q6_K; tile de 2/4 linhas já existe, mas não superou de forma consistente o tile 1.

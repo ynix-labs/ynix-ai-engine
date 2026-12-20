@@ -587,18 +587,24 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
                     request.ffn_projections[projection] = {&item, model_.tensor_data(item)};
                 }
             }
+            const auto output_norm = calculate_logits ? vector("output_norm.weight") : std::vector<float>{};
+            const auto head_name = has_tensor("output.weight") ? "output.weight" : "token_embd.weight";
+            const auto& head_tensor = tensor(head_name);
+            const VulkanMatVecRequest logits_projection{&head_tensor, model_.tensor_data(head_tensor)};
             if (auto result = vulkan_->try_qwen_decode_chain(
                     position, gpu_attention_context_capacity_, config_.query_heads, config_.kv_heads,
                     config_.head_dimension, config_.rms_norm_epsilon, config_.rope_frequency_base,
-                    first_residual, std::span<const VulkanDecodeLayerRequest>(requests).first(chain_size))) {
+                    first_residual, std::span<const VulkanDecodeLayerRequest>(requests).first(chain_size),
+                    calculate_logits, output_norm, calculate_logits ? &logits_projection : nullptr)) {
                 for (std::size_t slot = 0; slot < chain_size; ++slot)
                     kv_cache_.append(layer + slot, position, result->keys[slot], result->values[slot]);
-                hidden = std::move(result->output);
                 ++gpu_batch_submissions_;
                 gpu_fused_mlp_submissions_ += chain_size;
                 gpu_attention_batches_ += chain_size;
                 gpu_attention_tokens_ += chain_size;
                 layer += chain_size;
+                if (calculate_logits) return std::move(result->logits);
+                hidden = std::move(result->output);
                 continue;
             }
         }
