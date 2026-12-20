@@ -214,3 +214,7 @@ O ramo Q6_K lê os dois bytes `ql` dos grupos adjacentes e reutiliza o byte `qh`
 ## Cobertura Qwen3 4B Q8_0
 
 O runtime atual gera com Qwen3 4B Q8_0 no backend Vulkan; os sete IDs de `Oi` coincidiram com `llama.cpp` até EOS `151645`. A mediana decode foi 9,23 tok/s em cinco execuções aquecidas. Não houve alteração do kernel Q8 nesta medição, e as distribuições completas de logits e contextos longos seguem por validar.
+
+## Qwen3 4B BF16 e fallback híbrido
+
+O GGUF BF16 de 8,05 GB excede o orçamento Vulkan disponível e executa em modo híbrido: benchmark observou 5.544 MiB device-local, 3.298 fallbacks de GEMV e 560 tokens de atenção CPU. O decode marcou 4,06 tok/s. A sequência greedy de sete IDs coincidiu com `llama.cpp` CPU até EOS `151645`. Isso comprova fallback funcional para uma geração curta; desempenho e estabilidade sob contextos longos ainda precisam de trabalho.

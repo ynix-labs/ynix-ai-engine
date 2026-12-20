@@ -533,3 +533,7 @@ O caminho de um token pareia grupos Q6_K adjacentes: lê os dois bytes `ql` corr
 ### Cobertura Qwen3 4B Q8_0 — 20/12/2026
 
 No Qwen3 4B Q8_0, sem alteração do kernel Q8, seis rodadas no Release `build-gcc` (primeira descartada) mediram decode mediano de **9,23 (9,16–9,27) tok/s** e prefill de **30,86 (30,73–31,26) tok/s**, com zero fallback CPU e IDs repetidos. `scripts/compare_reference_generation.ps1` confirmou sete IDs greedy iguais e EOS `151645` contra `llama.cpp` Vulkan. Isso comprova a configuração testada, não todos os Q8 nem paridade de logits. O GEMV Q8 continua sem otimização pareada.
+
+### Qwen3 4B BF16 sob pressão de VRAM — 20/12/2026
+
+O GGUF BF16 de 8,05 GB executou com orçamento Vulkan automático e fallback híbrido. Em seis rodadas (primeira descartada), o decode mediano foi **4,06 (4,05–4,07) tok/s** e o prefill **8,23 (8,19–8,26) tok/s**. O benchmark reportou 5.544 MiB device-local, 3.298 fallbacks de GEMV e 560 tokens de atenção CPU por rodada; os IDs repetiram. A comparação com `llama.cpp` CPU coincidiu nos sete IDs de `Oi` até EOS `151645`. Isso valida a recuperação híbrida para esta carga curta, mas a taxa é baixa e contextos longos/pressão variável não foram medidos.
