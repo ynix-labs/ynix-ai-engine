@@ -539,7 +539,7 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
     for (std::size_t layer = 0; layer < config_.layer_count;) {
         if (config_.architecture != "qwen35" && vulkan_ && gpu_attention_preferred_ &&
             layer + 1 < config_.layer_count) {
-            constexpr std::size_t max_decode_chain = 4;
+            constexpr std::size_t max_decode_chain = 8;
             const auto chain_size = std::min(max_decode_chain, config_.layer_count - layer);
             std::array<VulkanDecodeLayerRequest, max_decode_chain> requests{};
             std::array<std::vector<float>, max_decode_chain> attention_norms;

@@ -78,11 +78,11 @@ struct VulkanBackend::Impl {
     VkDescriptorSetLayout attention_descriptor_layout{VK_NULL_HANDLE};
     VkDescriptorPool descriptor_pool{VK_NULL_HANDLE};
     std::array<VkDescriptorSet, 11> descriptor_sets{};
-    std::array<VkDescriptorSet, 33> chain_descriptor_sets{};
-    std::array<VkDescriptorSet, 3> chain_input_norm_descriptor_sets{};
+    std::array<VkDescriptorSet, 77> chain_descriptor_sets{};
+    std::array<VkDescriptorSet, 7> chain_input_norm_descriptor_sets{};
     VkDescriptorSet initial_norm_descriptor_set{VK_NULL_HANDLE};
     VkDescriptorSet attention_descriptor_set{VK_NULL_HANDLE};
-    std::array<VkDescriptorSet, 3> chain_attention_descriptor_sets{};
+    std::array<VkDescriptorSet, 7> chain_attention_descriptor_sets{};
     VkPipelineLayout pipeline_layout{VK_NULL_HANDLE};
     VkPipelineLayout attention_pipeline_layout{VK_NULL_HANDLE};
     VkPipeline pipeline{VK_NULL_HANDLE};
@@ -111,7 +111,7 @@ struct VulkanBackend::Impl {
     bool pending_weight_copies{};
     Buffer staging;
     Buffer input;
-    std::array<Buffer, 3> chain_inputs;
+    std::array<Buffer, 7> chain_inputs;
     Buffer output;
     Buffer pair_output;
     Buffer temporary;
@@ -401,13 +401,13 @@ struct VulkanBackend::Impl {
         vkDestroyShaderModule(device, attention_shader, nullptr);
         check_vk(attention_pipeline_result, "vkCreateComputePipelines(attention)");
 
-        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 208};
+        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 416};
         VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pool_info.maxSets = 52;
+        pool_info.maxSets = 104;
         pool_info.poolSizeCount = 1;
         pool_info.pPoolSizes = &pool_size;
         check_vk(vkCreateDescriptorPool(device, &pool_info, nullptr, &descriptor_pool), "vkCreateDescriptorPool");
-        std::array<VkDescriptorSetLayout, 44> set_layouts{};
+        std::array<VkDescriptorSetLayout, 88> set_layouts{};
         set_layouts.fill(descriptor_layout);
         VkDescriptorSetAllocateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         set_info.descriptorPool = descriptor_pool;
@@ -421,7 +421,9 @@ struct VulkanBackend::Impl {
         chain_set_info.pSetLayouts = chain_set_layouts.data();
         check_vk(vkAllocateDescriptorSets(device, &chain_set_info, chain_descriptor_sets.data()),
                  "vkAllocateDescriptorSets(chain)");
-        std::array<VkDescriptorSetLayout, 3> input_norm_layouts{descriptor_layout, descriptor_layout, descriptor_layout};
+        std::array<VkDescriptorSetLayout, 7> input_norm_layouts{
+            descriptor_layout, descriptor_layout, descriptor_layout, descriptor_layout,
+            descriptor_layout, descriptor_layout, descriptor_layout};
         VkDescriptorSetAllocateInfo input_norm_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         input_norm_set_info.descriptorPool = descriptor_pool;
         input_norm_set_info.descriptorSetCount = static_cast<std::uint32_t>(chain_input_norm_descriptor_sets.size());
@@ -436,10 +438,12 @@ struct VulkanBackend::Impl {
                  "vkAllocateDescriptorSets(initial norm)");
         VkDescriptorSetAllocateInfo attention_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         attention_set_info.descriptorPool = descriptor_pool;
-        std::array<VkDescriptorSetLayout, 4> attention_layouts{
+        std::array<VkDescriptorSetLayout, 8> attention_layouts{
+            attention_descriptor_layout, attention_descriptor_layout,
+            attention_descriptor_layout, attention_descriptor_layout,
             attention_descriptor_layout, attention_descriptor_layout,
             attention_descriptor_layout, attention_descriptor_layout};
-        std::array<VkDescriptorSet, 4> attention_sets{};
+        std::array<VkDescriptorSet, 8> attention_sets{};
         attention_set_info.descriptorSetCount = static_cast<std::uint32_t>(attention_sets.size());
         attention_set_info.pSetLayouts = attention_layouts.data();
         check_vk(vkAllocateDescriptorSets(device, &attention_set_info, attention_sets.data()),
@@ -2142,7 +2146,7 @@ struct VulkanBackend::Impl {
         float rms_norm_epsilon, float rope_frequency_base,
         std::span<const float> first_residual,
         std::span<const VulkanDecodeLayerRequest> layers) {
-        if (layers.size() < 2 || layers.size() > 4 || query_heads == 0 || kv_heads == 0 ||
+        if (layers.size() < 2 || layers.size() > 8 || query_heads == 0 || kv_heads == 0 ||
             query_heads % kv_heads != 0 || head_dimension == 0 || head_dimension > 128 ||
             head_dimension % 2 != 0 || max_context == 0 || max_context > 4096 ||
             position >= max_context || query_heads > UINT32_MAX || kv_heads > UINT32_MAX ||
