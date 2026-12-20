@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 project(ynix_ai_engine VERSION 0.2.0 LANGUAGES C CXX)
 
+set(YNIX_TOKEN_TILE_WIDTH 8 CACHE STRING "Largura do tile de tokens GEMV Vulkan (4, 8 ou 16)")
+if(NOT YNIX_TOKEN_TILE_WIDTH MATCHES "^(4|8|16)$")
+    message(FATAL_ERROR "YNIX_TOKEN_TILE_WIDTH deve ser 4, 8 ou 16")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -24,6 +29,7 @@ target_include_directories(ynix_ai_engine_core PUBLIC include PRIVATE
     third_party/Vulkan-Headers/include
 )
 target_link_libraries(ynix_ai_engine_core PUBLIC Threads::Threads)
+target_compile_definitions(ynix_ai_engine_core PRIVATE YNIX_TOKEN_TILE_WIDTH=${YNIX_TOKEN_TILE_WIDTH})
 
 add_executable(ynix_ai_engine src/main.cpp)
 target_link_libraries(ynix_ai_engine PRIVATE ynix_ai_engine_core Psapi)

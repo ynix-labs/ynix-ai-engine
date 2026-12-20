@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string]$Compiler
+    [string]$Compiler,
+    [ValidateSet(4, 8, 16)]
+    [int]$TokenTileWidth = 8
 )
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -11,7 +13,7 @@ function Compile-ShaderHeader([string] $shaderName, [string] $arrayName) {
     $shaderPath = Join-Path $projectRoot "shaders/$shaderName"
     $spirvPath = Join-Path $buildDirectory ([System.IO.Path]::ChangeExtension($shaderName, '.spv'))
     $headerPath = Join-Path $projectRoot "src/$arrayName.hpp"
-    & $Compiler -V $shaderPath -o $spirvPath
+    & $Compiler -V "-DTOKEN_TILE_WIDTH=$TokenTileWidth" $shaderPath -o $spirvPath
     if ($LASTEXITCODE -ne 0) { throw "GLSL compilation failed for $shaderName with exit code $LASTEXITCODE" }
 
     $bytes = [System.IO.File]::ReadAllBytes($spirvPath)
@@ -33,6 +35,9 @@ function Compile-ShaderHeader([string] $shaderName, [string] $arrayName) {
         $lines.Add('    ' + ($chunk -join ', ') + ',')
     }
     $lines.Add('};')
+    if ($arrayName -eq 'quantized_gemv_spirv') {
+        $lines.Add("inline constexpr std::uint32_t quantized_gemv_token_tile_width = $TokenTileWidth;")
+    }
     $lines.Add('}')
     [System.IO.File]::WriteAllText($headerPath, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
 }

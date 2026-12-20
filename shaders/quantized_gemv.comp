@@ -1,5 +1,9 @@
 #version 450
 
+#ifndef TOKEN_TILE_WIDTH
+#define TOKEN_TILE_WIDTH 8
+#endif
+
 // One workgroup cooperates on each output row. Each lane decodes a strided
 // subset of the quantized row, then reduces partial sums in shared memory.
 // Two Radeon Polaris 64-lane wavefronts cooperate on each output row.
@@ -20,7 +24,7 @@ layout(push_constant) uniform Parameters {
     uint input_token_stride;
 } parameters;
 
-shared float partial_sums[8][128];
+shared float partial_sums[TOKEN_TILE_WIDTH][128];
 
 uint load_byte(uint offset) {
     return (weights[offset >> 2] >> ((offset & 3u) * 8u)) & 0xffu;
@@ -118,8 +122,9 @@ void main() {
                      (parameters.quant_type == 12u ? 144u : parameters.quant_type == 13u ? 176u : 210u);
     uint row_offset = local_row * row_bytes;
     if (token_tile) {
-        uint first_token = token_index * 8u;
-        float sums[8] = float[8](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        uint first_token = token_index * TOKEN_TILE_WIDTH;
+        float sums[TOKEN_TILE_WIDTH];
+        for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token) sums[tile_token] = 0.0;
         for (uint i = gl_LocalInvocationID.x; i < parameters.input_width; i += gl_WorkGroupSize.x) {
             uint block_offset;
             uint block_index = 0u;
@@ -138,25 +143,25 @@ void main() {
                          parameters.quant_type == 13u ? q5_value(block_offset, block_index) :
                          q6_value(block_offset, block_index);
             }
-            for (uint tile_token = 0u; tile_token < 8u; ++tile_token) {
+            for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token) {
                 uint current_token = first_token + tile_token;
                 if (current_token < parameters.token_count)
                     sums[tile_token] += weight * input_values[current_token * input_stride + i];
             }
         }
-        for (uint tile_token = 0u; tile_token < 8u; ++tile_token)
+        for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token)
             partial_sums[tile_token][gl_LocalInvocationID.x] = sums[tile_token];
         barrier();
         for (uint stride = gl_WorkGroupSize.x / 2u; stride > 0u; stride >>= 1u) {
             if (gl_LocalInvocationID.x < stride) {
-                for (uint tile_token = 0u; tile_token < 8u; ++tile_token)
+                for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token)
                     partial_sums[tile_token][gl_LocalInvocationID.x] +=
                         partial_sums[tile_token][gl_LocalInvocationID.x + stride];
             }
             barrier();
         }
         if (gl_LocalInvocationID.x == 0u) {
-            for (uint tile_token = 0u; tile_token < 8u; ++tile_token) {
+            for (uint tile_token = 0u; tile_token < TOKEN_TILE_WIDTH; ++tile_token) {
                 uint current_token = first_token + tile_token;
                 if (current_token < parameters.token_count)
                     output_values[current_token * parameters.output_stride + parameters.output_row_base + local_row] =

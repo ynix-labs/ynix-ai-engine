@@ -9,6 +9,13 @@
 #include "qkv_transform_spirv.hpp"
 #include "residual_rms_spirv.hpp"
 
+#ifndef YNIX_TOKEN_TILE_WIDTH
+#define YNIX_TOKEN_TILE_WIDTH 8
+#endif
+
+static_assert(YNIX_TOKEN_TILE_WIDTH == ynix_ai_engine::detail::quantized_gemv_token_tile_width,
+              "C++ GEMV tile width must match the embedded Vulkan shader; regenerate SPIR-V with the same value");
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1226,7 +1233,7 @@ struct VulkanBackend::Impl {
                     static_cast<std::uint32_t>(item.tensor->type), static_cast<std::uint32_t>(item.output_base),
                     static_cast<std::uint32_t>(total_rows), static_cast<std::uint32_t>(token_count), 0,
                     static_cast<std::uint32_t>(input_width) | 0x80000000u};
-                const auto token_tiles = (token_count + 7) / 8;
+                const auto token_tiles = (token_count + YNIX_TOKEN_TILE_WIDTH - 1) / YNIX_TOKEN_TILE_WIDTH;
                 const auto max_tiles_per_dispatch = static_cast<std::size_t>(properties.limits.maxComputeWorkGroupCount[1]);
                 for (std::size_t first_tile = 0; first_tile < token_tiles; first_tile += max_tiles_per_dispatch) {
                     auto tile_parameters = parameters;
@@ -1442,7 +1449,7 @@ struct VulkanBackend::Impl {
             vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
             vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                                     0, 1, &descriptor_sets[0], 0, nullptr);
-            const auto token_tiles = (token_count + 7) / 8;
+            const auto token_tiles = (token_count + YNIX_TOKEN_TILE_WIDTH - 1) / YNIX_TOKEN_TILE_WIDTH;
             const auto max_tiles_per_dispatch = static_cast<std::size_t>(properties.limits.maxComputeWorkGroupCount[1]);
             for (std::size_t first_tile = 0; first_tile < token_tiles; first_tile += max_tiles_per_dispatch) {
                 const std::array<std::uint32_t, 8> projection_parameters{

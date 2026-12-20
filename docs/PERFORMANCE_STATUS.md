@@ -343,3 +343,14 @@ O teste Vulkan sintético compara a camada completa com os operadores CPU, inclu
 | Qwen2.5 Coder 3B Q4_K_M | iguais: `42719 1953 0 45674 1133 704 86059 277 24709 73158 30` | 1.199 → 407 | 109 → 37 | 6,86 → 6,93 |
 
 As esperas de prefill ficaram em 255 (Qwen3) e 251 (Qwen2.5). As taxas de decode são amostras únicas e não comprovam aceleração estável. Cada uma das 36 camadas agora espera uma vez pelo hidden final; os logits ainda exigem uma espera adicional. Embedding, RMSNorm antes de QKV e preparação da próxima camada ainda usam o host, portanto o objetivo de uma só fence no forward inteiro não foi atingido. Com `--gpu-memory-limit-mib 1`, o Qwen2.5 voltou ao fallback CPU e repetiu os mesmos onze IDs. Build Release e `ctest` passaram com Vulkan ativo e com ICD indisponível.
+
+### Comparação controlada do tile GEMV 4 vs. 8 — 20/12/2026
+
+Adicionei `YNIX_TOKEN_TILE_WIDTH` (4, 8 ou 16) e uma validação de build que exige que a largura usada pelo C++ corresponda ao SPIR-V embutido. As duas variantes foram compiladas da mesma revisão, com GCC/MinGW Release, e passaram em `ctest` com a RX 580. Rodei quatro processos por variante em ordem alternada, usando o Huihui Qwen3-4B, o mesmo prompt formado por 256 repetições de `teste` e oito tokens greedy de saída. Os contadores Vulkan foram idênticos (504 lotes, 399 esperas no prefill, 259 esperas no decode, zero fallback CPU); os oito IDs gerados também coincidiram entre as variantes.
+
+| Tile | Prefill — média / mediana | Decode — média / mediana | Faixa de prefill | Faixa de decode |
+|---|---:|---:|---:|---:|
+| 4 tokens | 6,69 / 6,98 tokens/s | 5,40 / 5,57 tokens/s | 5,76–7,06 tokens/s | 4,81–5,65 tokens/s |
+| 8 tokens | 6,81 / 6,92 tokens/s | 5,58 / 5,59 tokens/s | 6,18–7,21 tokens/s | 5,49–5,67 tokens/s |
+
+As medianas diferem menos de 1% no prefill e cerca de 0,4% no decode; uma amostra tile 4 sofreu uma queda ampla de velocidade e aumentou a dispersão. Não há evidência de ganho consistente para trocar o padrão. Tile 8 permanece como default. Separadamente, `generate` com prompt de 40 repetições de `teste` produziu os mesmos 64 IDs greedy nos dois tiles. A opção de largura serve para reproduzir comparações e futuros ajustes, não implica que tiles maiores sejam sempre mais rápidos. Os passos para compilar as variantes estão em [requisitos e compilação](REQUIREMENTS.md).

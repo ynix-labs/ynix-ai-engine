@@ -63,7 +63,20 @@ powershell -NoProfile -ExecutionPolicy Bypass `
   -Compiler 'CAMINHO\PARA\glslang.exe'
 ```
 
-Depois, recompile o projeto e rode a suíte com `ctest --test-dir build --output-on-failure`.
+O padrão usa tile 8. Para experimentar outra largura, passe o mesmo valor ao gerador e ao CMake. Exemplo com tile 4:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\scripts\compile_vulkan_shader.ps1 `
+  -Compiler 'CAMINHO\PARA\glslang.exe' `
+  -TokenTileWidth 4
+
+cmake -S . -B build-tile4 -DYNIX_TOKEN_TILE_WIDTH=4
+cmake --build build-tile4 --config Release --parallel
+ctest --test-dir build-tile4 --output-on-failure
+```
+
+Os valores aceitos são 4, 8 e 16. O build verifica que a largura do C++ corresponde ao SPIR-V incluído; se forem diferentes, a compilação falha. Para voltar ao padrão, regenere os shaders sem `-TokenTileWidth` (ou informe `8`) e configure `-DYNIX_TOKEN_TILE_WIDTH=8`. Depois, recompile o projeto e rode a suíte com `ctest --test-dir build --output-on-failure`.
 
 ## Navegação
 

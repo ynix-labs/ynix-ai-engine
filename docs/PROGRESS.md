@@ -15,7 +15,7 @@ O indicador visual acompanha o estágio de desenvolvimento; não é um percentua
 | **01 · GGUF, memória e tokenizer** | 🟡 **EM ANDAMENTO** | GGUF v2/v3, mapeamento dos pesos e validação estrutural; 69/69 sequências de IDs numa amostra de três tokenizadores. | Cobertura diferencial mais ampla e fechar todos os limites de memória. |
 | **02 · Forward, KV cache e geração** | 🟡 **EM ANDAMENTO** | Qwen3 e Qwen2.5 geram pela CLI; IDs greedy de `Oi` coincidem com a referência até EOS. KV incremental ativo. | Resolver diferenças de distribuição dos logits e ampliar prompts, posições, templates e geração longa. |
 | **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | GEMV, atenção GQA, KV device-local e camada completa de decode fundida; 37 esperas por forward nos dois Qwen-alvo. | Reduzir o retorno do hidden ao host, manter estados entre camadas e validar contexto/pressão de memória. |
-| **04 · Prefill em lote** | 🟠 **EM VALIDAÇÃO** | Lotes de até 128 tokens; fixture de 130 tokens coincide com execução incremental. Prefill longo preservou IDs. | Repetir benchmark controlado com builds equivalentes e testar contextos próximos de 4.096. |
+| **04 · Prefill em lote** | 🟠 **EM VALIDAÇÃO** | Lotes de até 128 tokens; fixture de 130 tokens coincide com execução incremental. Tile 4/8 foi comparado em builds equivalentes, sem diferença consistente; tile 8 permanece padrão. | Testar contextos próximos de 4.096 tokens e observar memória sob pressão. |
 | **05 · Testes, referência e documentação** | 🟡 **EM ANDAMENTO** | Build Release e suíte automatizada passaram; comparadores CPU/GPU e scripts diferenciais estão disponíveis. | Localizar divergências por camada, aumentar cobertura de formatos e publicar medições reproduzíveis. |
 | **06 · API e release v1.0** | ⚪ **PENDENTE** | CLI, servidor HTTP e SSE já existem. | Fechar todos os critérios do roadmap e validar instalação, API, streaming e build reproduzível. |
 
@@ -45,7 +45,7 @@ O cálculo da barra é `(109 − 37) ÷ (109 − 1)`. Isso **não** representa a
 1. Manter ativações e estados hidden entre camadas no device; reduzir as 37 esperas por forward.
 2. Remover a cópia sombra do KV para a CPU sem perder o fallback híbrido.
 3. Levar embedding e RMSNorm de entrada da atenção para a GPU.
-4. Repetir benchmarks tile 4/tile 8 usando builds da mesma revisão e mesma configuração Vulkan.
+4. Avaliar GEMM tiled multidimensional para Q4_K/Q6_K; o shader atual ainda calcula uma linha de saída por grupo de trabalho.
 5. Exercitar prompts longos, contexto próximo de 4.096 tokens, concorrência e pressão de VRAM.
 6. Localizar a divergência numérica por camada e ampliar as comparações de logits com a referência.
 
