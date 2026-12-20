@@ -20,7 +20,7 @@ Esta página organiza os guias mantidos pelo projeto e mostra como eles se relac
 | [Respostas em fluxo](STREAMING.md) | SSE nos endpoints de geração. |
 | [Modelos compartilhados](SHARED_MODELS.md) | Diretório comum de modelos e configurações por projeto. |
 | [Compatibilidade de modelos](MODEL_COMPATIBILITY.md) | Estado de leitura e inferência por modelo. |
-| [Progresso por etapas](PROGRESS.md) | Painel dos marcos atuais, evidências, critérios abertos e próxima entrega. |
+| [Progresso por etapas](PROGRESS.md) | Painel visual com barra de progresso técnica, badges de situação, evidências e próximas entregas. |
 | [Validação numérica](NUMERICAL_VALIDATION.md) | Comparações de tokenizer, quantização, logits e caminhos CPU/GPU. |
 | [Desempenho](PERFORMANCE_STATUS.md) | Medições na RX 580, comparação e gargalos em aberto. |
 | [Dependências Vulkan](../third_party/README.md) | Componentes incluídos, licenças e shader. |

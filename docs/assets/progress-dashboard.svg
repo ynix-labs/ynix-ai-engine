@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="590" viewBox="0 0 1200 590" role="img" aria-labelledby="title desc">
+  <title id="title">Progresso do Ynix AI Engine</title>
+  <desc id="desc">A v1.0 segue em desenvolvimento. A otimização de esperas Vulkan atingiu 66,7 por cento do caminho entre 109 e uma espera por forward; atualmente são 37.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#111827"/>
+      <stop offset="1" stop-color="#201535"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8b5cf6"/>
+      <stop offset="1" stop-color="#ec4899"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8b5cf6"/>
+      <stop offset="1" stop-color="#d946ef"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="590" rx="28" fill="url(#bg)"/>
+  <circle cx="1085" cy="58" r="130" fill="#7c3aed" opacity=".10"/>
+  <circle cx="1120" cy="90" r="80" fill="#ec4899" opacity=".08"/>
+  <text x="58" y="62" fill="#c4b5fd" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="2">YNIX AI ENGINE · PAINEL DE DESENVOLVIMENTO</text>
+  <text x="58" y="112" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="34" font-weight="750">Avançando etapa por etapa</text>
+  <rect x="930" y="76" width="210" height="38" rx="19" fill="#422006" stroke="#f59e0b" stroke-opacity=".5"/>
+  <circle cx="950" cy="95" r="5" fill="#fbbf24"/>
+  <text x="965" y="100" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">V1.0 EM DESENVOLVIMENTO</text>
+
+  <rect x="58" y="145" width="1084" height="222" rx="20" fill="#0b1020" stroke="#334155"/>
+  <text x="88" y="184" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700" letter-spacing="1">REDUÇÃO DE ESPERAS VULKAN NO DECODE</text>
+  <text x="88" y="244" fill="#a78bfa" font-family="Segoe UI, Arial, sans-serif" font-size="54" font-weight="800">66,7<tspan font-size="26">%</tspan></text>
+  <text x="90" y="270" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="14">da redução planejada nesta métrica</text>
+  <line x1="410" y1="178" x2="410" y2="335" stroke="#334155"/>
+  <text x="454" y="210" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="14">ESPERAS POR FORWARD</text>
+  <text x="454" y="257" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="26" font-weight="700">109 <tspan fill="#64748b" font-size="21">→</tspan> <tspan fill="#c4b5fd">37</tspan> <tspan fill="#64748b" font-size="21">→</tspan> <tspan fill="#94a3b8">1</tspan></text>
+  <text x="454" y="282" fill="#64748b" font-family="Segoe UI, Arial, sans-serif" font-size="12">linha de base · atual · meta de engenharia</text>
+  <rect x="454" y="304" width="620" height="14" rx="7" fill="#263044"/>
+  <rect x="454" y="304" width="413" height="14" rx="7" fill="url(#bar)"/>
+  <circle cx="867" cy="311" r="7" fill="#f0abfc" stroke="#1e1b4b" stroke-width="3"/>
+  <text x="454" y="342" fill="#64748b" font-family="Segoe UI, Arial, sans-serif" font-size="12">0</text>
+  <text x="1043" y="342" fill="#64748b" font-family="Segoe UI, Arial, sans-serif" font-size="12">meta</text>
+  <text x="890" y="260" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">72 waits removidos</text>
+  <text x="890" y="282" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">36 ainda podem ser eliminados</text>
+
+  <text x="58" y="414" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="1">ETAPAS DO PRODUTO</text>
+  <line x1="114" y1="455" x2="1086" y2="455" stroke="#334155" stroke-width="4"/>
+  <line x1="114" y1="455" x2="497" y2="455" stroke="url(#accent)" stroke-width="4"/>
+  <g font-family="Segoe UI, Arial, sans-serif" text-anchor="middle">
+    <circle cx="114" cy="455" r="15" fill="#312e81" stroke="#a78bfa" stroke-width="3"/>
+    <text x="114" y="460" fill="#ede9fe" font-size="12" font-weight="700">01</text>
+    <text x="114" y="493" fill="#e2e8f0" font-size="13" font-weight="700">GGUF + tokenizer</text>
+    <text x="114" y="515" fill="#fbbf24" font-size="11" font-weight="700">EM ANDAMENTO</text>
+
+    <circle cx="308" cy="455" r="15" fill="#312e81" stroke="#a78bfa" stroke-width="3"/>
+    <text x="308" y="460" fill="#ede9fe" font-size="12" font-weight="700">02</text>
+    <text x="308" y="493" fill="#e2e8f0" font-size="13" font-weight="700">Forward + geração</text>
+    <text x="308" y="515" fill="#fbbf24" font-size="11" font-weight="700">EM ANDAMENTO</text>
+
+    <circle cx="502" cy="455" r="19" fill="url(#accent)" stroke="#f5d0fe" stroke-width="3"/>
+    <text x="502" y="460" fill="#fff" font-size="12" font-weight="800">03</text>
+    <text x="502" y="493" fill="#f5d0fe" font-size="13" font-weight="800">Vulkan + híbrido</text>
+    <text x="502" y="515" fill="#fbbf24" font-size="11" font-weight="700">MARCO ATIVO</text>
+
+    <circle cx="696" cy="455" r="15" fill="#1f2937" stroke="#f59e0b" stroke-width="3"/>
+    <text x="696" y="460" fill="#fde68a" font-size="12" font-weight="700">04</text>
+    <text x="696" y="493" fill="#e2e8f0" font-size="13" font-weight="700">Prefill em lote</text>
+    <text x="696" y="515" fill="#fdba74" font-size="11" font-weight="700">EM VALIDAÇÃO</text>
+
+    <circle cx="890" cy="455" r="15" fill="#1f2937" stroke="#64748b" stroke-width="3"/>
+    <text x="890" y="460" fill="#cbd5e1" font-size="12" font-weight="700">05</text>
+    <text x="890" y="493" fill="#e2e8f0" font-size="13" font-weight="700">Validação final</text>
+    <text x="890" y="515" fill="#fbbf24" font-size="11" font-weight="700">EM ANDAMENTO</text>
+
+    <circle cx="1086" cy="455" r="15" fill="#1f2937" stroke="#475569" stroke-width="3"/>
+    <text x="1086" y="460" fill="#94a3b8" font-size="12" font-weight="700">06</text>
+    <text x="1086" y="493" fill="#cbd5e1" font-size="13" font-weight="700">Release v1.0</text>
+    <text x="1086" y="515" fill="#94a3b8" font-size="11" font-weight="700">PENDENTE</text>
+  </g>
+  <text x="58" y="563" fill="#64748b" font-family="Segoe UI, Arial, sans-serif" font-size="12">A barra superior mede a redução de sincronizações Vulkan; ela não representa um percentual global de conclusão.</text>
+</svg>

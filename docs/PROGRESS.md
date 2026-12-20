@@ -1,48 +1,58 @@
 # 🏗️ Progresso do Ynix AI Engine
 
-[← README do projeto](../README.md) · [Roadmap v1.0](../ROADMAP.md) · [Desempenho](PERFORMANCE_STATUS.md) · [Validação numérica](NUMERICAL_VALIDATION.md)
+[← README](../README.md) · [Roadmap v1.0](../ROADMAP.md) · [Desempenho](PERFORMANCE_STATUS.md) · [Validação numérica](NUMERICAL_VALIDATION.md)
 
-## Estado da produção
+> **Estado do produto:** em desenvolvimento · **v1.0:** não concluída · **próxima meta técnica:** manter a execução entre camadas na GPU.
 
-**Produto:** Ynix AI Engine · **marco ativo:** reduzir sincronizações no decode e avançar para GEMM real no prefill · **release v1.0:** ainda não atingida.
+![Painel visual de progresso: estágios do projeto e redução de esperas Vulkan](assets/progress-dashboard.svg)
 
-```text
-01 GGUF e tokenizer  ━━━  02 Forward e geração  ━━━  03 Vulkan e modo híbrido  ━━━  04 Prefill em lote  ━━━  05 Validação final  ━━━  06 Release v1.0
-      em andamento             em andamento                 em andamento              em validação             pendente              pendente
-```
+## 📍 Etapas do produto
 
-As etapas mostram a ordem do trabalho; não representam um percentual agregado. Cada fase só muda para concluída quando seus critérios e evidências correspondentes estiverem fechados no [roadmap](../ROADMAP.md). A v1.0 continua em desenvolvimento.
+O indicador visual acompanha o estágio de desenvolvimento; não é um percentual global da v1.0. O checklist oficial e os critérios de aceite ficam no [roadmap](../ROADMAP.md).
 
-## Etapas e evidências
-
-| Etapa | Situação | O que já está comprovado | O que falta para fechar |
+| Etapa | Situação | Evidência atual | Próxima entrega |
 |---|---|---|---|
-| **01 · GGUF, memória e tokenizer** | 🟡 Em andamento | Leitura GGUF v2/v3, mapeamento dos pesos, validação estrutural dos tensores e 69/69 sequências de IDs em uma amostra de tokenizer contra a referência. | Cobertura diferencial integral dos tokenizers reais e validação de todos os limites e casos de memória previstos na aceitação. |
-| **02 · Forward, KV cache e geração** | 🟡 Em andamento | Qwen3 e Qwen2.5 geram respostas na CLI; em `Oi`, as sequências greedy conferidas coincidem com a referência até EOS. O KV cache cresce além da reserva inicial. | Resolver diferenças da distribuição completa de logits, validar mais posições e prompts, templates e terminadores, respostas longas e todos os critérios de sampling. |
-| **03 · Vulkan RX 580 e híbrido** | 🟡 Em andamento | GEMV Q4_K/Q6_K, projeções agrupadas, MLP SwiGLU fundido, atenção causal GQA e KV cache device-local para Qwen2/Qwen3 foram exercitados na RX 580. No prompt longo, os IDs greedy coincidiram com o build anterior, o prefill caiu 30% no Qwen3 e 12% no Qwen2.5, sem fallback CPU. O KV agora é reservado conforme o prompt e o limite de geração, e pode crescer entre requisições; em `Oi` + limite 64, o pico device-local foi 2.396 MiB no Qwen3 e 1.843 MiB no Qwen2.5. No decode, atenção, residual/RMSNorm e MLP agora se encadeiam com QKV em uma submissão por camada; as esperas caíram de 109 para 37 por forward e os IDs greedy até EOS coincidem nos dois modelos. Cada layer ainda devolve o hidden ao host; contexto previsto abaixo de 64 tokens, Qwen3.5 e falta de orçamento usam os caminhos CPU/híbridos anteriores. | Manter os estados hidden entre as camadas no device e reduzir as 37 esperas restantes; validar contextos próximos de 4.096 tokens, pressão prolongada e fallback por orçamento. |
-| **04 · Prefill em lote** | 🟡 Em validação | Qwen3 e Qwen2.5 processam prefill em blocos de até 128 tokens. Um prompt sintético de 130 tokens produziu logits finais exatamente iguais ao forward incremental com Vulkan e CPU. A atenção causal em lote agora usa KV device-local; um prompt real de 559/580 tokens preservou os IDs do build anterior nos dois modelos. O shader reutiliza cada peso para até oito tokens; testes comparam todos os tipos suportados com GEMV individual e cobrem 17 tokens. Tile 8 teve ganho pequeno frente ao tile 4 em prompts curtos e longos; tile 16 regrediu e foi descartado. | Repetir a comparação em ordem alternada e com mais repetições, exercitar contextos próximos de 4.096 tokens e observar memória sob pressão. O GEMM geral e os critérios de release continuam abertos. |
-| **05 · Testes, referência e documentação** | 🟡 Em andamento | Build Release e `ctest` passaram após os kernels de token em lote; o roadmap e os relatórios registram resultados e limitações. | Ampliar testes automatizados e fechar a validação numérica por camadas, mais contextos e prompts reproduzíveis. |
-| **06 · API e release v1.0** | ⬜ Pendente | CLI, servidor HTTP e SSE já existem. | Fechar todos os critérios de aceite do roadmap, validar API e streaming nos modelos-alvo, build reproduzível, benchmarks longos e documentação de entrega. |
+| **01 · GGUF, memória e tokenizer** | 🟡 **EM ANDAMENTO** | GGUF v2/v3, mapeamento dos pesos e validação estrutural; 69/69 sequências de IDs numa amostra de três tokenizadores. | Cobertura diferencial mais ampla e fechar todos os limites de memória. |
+| **02 · Forward, KV cache e geração** | 🟡 **EM ANDAMENTO** | Qwen3 e Qwen2.5 geram pela CLI; IDs greedy de `Oi` coincidem com a referência até EOS. KV incremental ativo. | Resolver diferenças de distribuição dos logits e ampliar prompts, posições, templates e geração longa. |
+| **03 · Vulkan RX 580 e modo híbrido** | 🟡 **EM ANDAMENTO** | GEMV, atenção GQA, KV device-local e camada completa de decode fundida; 37 esperas por forward nos dois Qwen-alvo. | Reduzir o retorno do hidden ao host, manter estados entre camadas e validar contexto/pressão de memória. |
+| **04 · Prefill em lote** | 🟠 **EM VALIDAÇÃO** | Lotes de até 128 tokens; fixture de 130 tokens coincide com execução incremental. Prefill longo preservou IDs. | Repetir benchmark controlado com builds equivalentes e testar contextos próximos de 4.096. |
+| **05 · Testes, referência e documentação** | 🟡 **EM ANDAMENTO** | Build Release e suíte automatizada passaram; comparadores CPU/GPU e scripts diferenciais estão disponíveis. | Localizar divergências por camada, aumentar cobertura de formatos e publicar medições reproduzíveis. |
+| **06 · API e release v1.0** | ⚪ **PENDENTE** | CLI, servidor HTTP e SSE já existem. | Fechar todos os critérios do roadmap e validar instalação, API, streaming e build reproduzível. |
 
-## Marco técnico atual: projeções de vários tokens
+## 📊 Marco de desempenho medido
 
-O prefill aplica cada grupo de projeções independentes de Q/K/V, atenção e MLP a vários tokens por submissão Vulkan. A atenção continua causal: os tokens são inseridos e consultados em ordem no KV cache. O Qwen3.5 permanece no caminho recorrente token a token nesta implementação.
+Esta barra mede **somente a redução das esperas Vulkan no decode**. A linha de base foi 109 esperas por forward; o build atual usa 37. A meta de engenharia para este indicador é uma espera no fim do forward completo.
 
-A RX 580 usa dispatches por token registrados juntos no command buffer para limitar a pressão simultânea sobre a GPU. Cada grupo de projeções espera a fence uma vez ao fim da submissão. O tamanho do lote está limitado a 128 tokens para manter buffers de entrada e saída dentro dos limites de armazenamento Vulkan; lotes menores são usados automaticamente no fim do prompt.
+| Indicador | Antes | Atual | Meta | Progresso desta métrica |
+|---|---:|---:|---:|---:|
+| Esperas Vulkan por forward de decode | 109 | **37** | 1 | **66,7% da redução planejada** |
+| IDs greedy até EOS em `Oi` | Qwen3: 9 · Qwen2.5: 11 | **9 / 11 iguais** | Repetíveis | ✅ Nos dois modelos-alvo |
+| Fallback de GEMV para CPU na rodada RX 580 | 0 | **0** | 0 | ✅ Na carga medida |
 
-Os testes sintéticos comparam as saídas do GEMV de vários tokens com chamadas individuais para Q4_K, Q5_K, Q6_K e Q8_0. Outro teste compara o MLP fundido por lote com a referência CPU em três tokens. O teste de runtime compara prefill e execução incremental em 130 tokens, atravessando o limite de 128 e o lote parcial final; os logits coincidem exatamente nos fixtures Qwen2/Qwen3, tanto com Vulkan quanto com o ICD desabilitado.
+O cálculo da barra é `(109 − 37) ÷ (109 − 1)`. Isso **não** representa a porcentagem concluída do produto. Os 37 waits vêm de uma espera por cada uma das 36 camadas, mais uma para os logits. A taxa de decode medida em rodadas curtas não prova aceleração sustentada; veja os dados e limitações em [Desempenho](PERFORMANCE_STATUS.md).
 
-## Próximos marcos
+## 🔬 O que está comprovado
 
-1. Manter ativações, residuais e KV entre camadas no device e reduzir as 37 esperas Vulkan atuais por forward até uma fence no fim do forward quando a sequência inteira couber na GPU.
-2. Retirar a cópia sombra de K/V para a CPU sem perder fallback; manter o cache híbrido coerente quando uma camada não puder executar na GPU.
-3. Levar embedding e RMSNorm de entrada da atenção para o device, mantendo o hidden entre camadas e reduzindo as leituras de volta ao host.
-4. Repetir os benchmarks do tile de oito tokens em ordem alternada. Depois, avaliar GEMM tiled geral para Q4_K/Q6_K, registrando que a implementação atual ainda calcula uma linha de saída por grupo de trabalho.
-5. Repetir benchmarks de prompts longos, exercitar contextos próximos de 4.096 tokens e continuar a comparação de logits/estados por camada.
-6. Atualizar os critérios do [roadmap](../ROADMAP.md) somente quando houver evidência suficiente.
+- **Modelos-alvo:** `Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf` e `Qwen2.5-Coder-3B-Instruct-abliterated-Q4_K_M.gguf` geram respostas pela CLI.
+- **Sequências greedy observadas:** Qwen3 `81096 0 26525 232 45674 39486 30 26525 232`; Qwen2.5 `42719 1953 0 45674 1133 704 86059 277 24709 73158 30`. Os IDs coincidem com a referência no prompt `Oi` até EOS.
+- **Decode Vulkan:** QKV, QK-Norm/RoPE, atenção, projeção O, residual/RMSNorm e MLP são encadeados em uma submissão por camada. O resultado final da camada ainda retorna ao host.
+- **Fallback:** uma geração Qwen2.5 com limite Vulkan de 1 MiB preservou os 11 IDs greedy até EOS pelo caminho CPU.
+- **Build e testes:** Build Release e `ctest` passaram com Vulkan ativo e com o ICD indisponível após a fusão da camada.
+- **Publicação:** o marco mais recente está no commit [`9c4ee99`](https://github.com/ynix-labs/ynix-ai-engine/commit/9c4ee991d2ab63f66414f19ea40b2c7df03f2e99) da branch `main`.
 
-## Histórico recente
+## 🧭 Próximos marcos
 
-- `8634c6a` — omite logits intermediários durante o prefill.
-- `6d07364` — registra benchmarks repetidos dos dois modelos-alvo.
-- `51e7f70` — documenta o gargalo de sincronização Vulkan.
+1. Manter ativações e estados hidden entre camadas no device; reduzir as 37 esperas por forward.
+2. Remover a cópia sombra do KV para a CPU sem perder o fallback híbrido.
+3. Levar embedding e RMSNorm de entrada da atenção para a GPU.
+4. Repetir benchmarks tile 4/tile 8 usando builds da mesma revisão e mesma configuração Vulkan.
+5. Exercitar prompts longos, contexto próximo de 4.096 tokens, concorrência e pressão de VRAM.
+6. Localizar a divergência numérica por camada e ampliar as comparações de logits com a referência.
+
+## 🗂️ Histórico recente
+
+- `9c4ee99` — funde a camada completa de decode Qwen em uma submissão Vulkan.
+- `efff7ab` — funde QKV e atenção causal no decode.
+- `51e7f70` — registra e investiga o custo de sincronização Vulkan.
+
+O histórico completo e os critérios de conclusão ficam no [ROADMAP.md](../ROADMAP.md); os números de cada medição estão em [PERFORMANCE_STATUS.md](PERFORMANCE_STATUS.md).
