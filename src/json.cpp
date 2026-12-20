@@ -129,9 +129,14 @@ private:
         const auto start = position_;
         while (position_ < input_.size() && std::string_view("-+0123456789.eE").find(input_[position_]) != std::string_view::npos) ++position_;
         if (start == position_) fail("invalid value");
+        const auto number_text = input_.substr(start, position_ - start);
+        const auto integer_start = number_text.front() == '-' ? std::size_t{1} : std::size_t{0};
+        if (integer_start + 1 < number_text.size() && number_text[integer_start] == '0' &&
+            number_text[integer_start + 1] >= '0' && number_text[integer_start + 1] <= '9')
+            fail("leading zero in number");
         double number{};
-        const auto result = std::from_chars(input_.data() + start, input_.data() + position_, number);
-        if (result.ec != std::errc{} || result.ptr != input_.data() + position_ || !std::isfinite(number)) fail("invalid number");
+        const auto result = std::from_chars(number_text.data(), number_text.data() + number_text.size(), number);
+        if (result.ec != std::errc{} || result.ptr != number_text.data() + number_text.size() || !std::isfinite(number)) fail("invalid number");
         return JsonValue{number};
     }
 };

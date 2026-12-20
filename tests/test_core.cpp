@@ -1347,6 +1347,12 @@ void test_json_unicode_round_trip() {
     const auto reparsed = ynix_ai_engine::parse_json(serialized);
     require(reparsed.find("prompt") && *reparsed.find("prompt")->string() == *prompt->string(),
             "JSON serialization round trip failed");
+    for (const auto invalid : {"01", "-02"}) {
+        bool rejected = false;
+        try { (void)ynix_ai_engine::parse_json(invalid); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "JSON parser accepted an integer with a leading zero");
+    }
 }
 
 } // namespace
