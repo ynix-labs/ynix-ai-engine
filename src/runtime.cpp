@@ -593,9 +593,27 @@ std::vector<float> QwenRuntime::forward_token(std::uint32_t token_id, std::size_
         }
         cpu_rope(query, config_.query_heads, config_.head_dimension, position, config_.rope_frequency_base);
         cpu_rope(key, config_.kv_heads, config_.head_dimension, position, config_.rope_frequency_base);
-        std::vector<float> attended(query.size());
-        kv_cache_.append_and_attend(layer, position, query, key, value, attended);
-        auto attention_output = matvec(prefix + "attn_output.weight", attended);
+        kv_cache_.append(layer, position, key, value);
+        const auto& output_projection = tensor(prefix + "attn_output.weight");
+        std::optional<std::vector<float>> fused_attention_output;
+        if (vulkan_ && gpu_attention_preferred_) {
+            fused_attention_output = vulkan_->try_attention_output_batch(
+                layer, position, config_.context_length, 1, config_.query_heads, config_.kv_heads,
+                config_.head_dimension, query, key, value, output_projection,
+                model_.tensor_data(output_projection));
+        }
+        std::vector<float> attention_output;
+        if (fused_attention_output) {
+            ++gpu_batch_submissions_;
+            ++gpu_attention_batches_;
+            ++gpu_attention_tokens_;
+            attention_output = std::move(*fused_attention_output);
+        } else {
+            ++cpu_attention_tokens_;
+            std::vector<float> attended(query.size());
+            kv_cache_.attend(layer, position, query, attended);
+            attention_output = matvec(prefix + "attn_output.weight", attended);
+        }
         if (attention_output.size() != residual.size()) throw std::runtime_error("saida de atencao com largura inesperada");
         for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = residual[i] + attention_output[i];
 
@@ -668,7 +686,6 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
                     (*projection)[token * width + i] += bias[i];
         }
 
-        std::vector<float> attended(token_count * query_width);
         const auto q_norm = config_.architecture == "qwen3" ? vector(prefix + "attn_q_norm.weight")
                                                                : std::vector<float>{};
         const auto k_norm = config_.architecture == "qwen3" ? vector(prefix + "attn_k_norm.weight")
@@ -688,15 +705,43 @@ std::vector<float> QwenRuntime::forward_prompt_tokens(std::span<const std::uint3
             }
             cpu_rope(q, config_.query_heads, config_.head_dimension, position, config_.rope_frequency_base);
             cpu_rope(k, config_.kv_heads, config_.head_dimension, position, config_.rope_frequency_base);
-            kv_cache_.append_and_attend(layer, position, q, k, v,
-                std::span<float>(attended).subspan(token * query_width, query_width));
+            kv_cache_.append(layer, position, k, v);
         }
 
-        auto attention_outputs = matvec_token_batch({prefix + "attn_output.weight"}, attended,
-                                                     token_count, query_width);
-        if (attention_outputs[0].size() != hidden.size())
+        std::vector<float> attention_output_values;
+        bool fused_attention = vulkan_ != nullptr && gpu_attention_preferred_;
+        if (fused_attention) {
+            const auto& output_projection = tensor(prefix + "attn_output.weight");
+            attention_output_values.reserve(token_count * hidden_width);
+            constexpr std::size_t attention_chunk = 128;
+            for (std::size_t first = 0; first < token_count; first += attention_chunk) {
+                const auto count = std::min(attention_chunk, token_count - first);
+                const auto q = std::span<const float>(query).subspan(first * query_width, count * query_width);
+                const auto k = std::span<const float>(key).subspan(first * kv_width, count * kv_width);
+                const auto v = std::span<const float>(value).subspan(first * kv_width, count * kv_width);
+                auto output = vulkan_->try_attention_output_batch(
+                    layer, first, config_.context_length, count, config_.query_heads, config_.kv_heads,
+                    config_.head_dimension, q, k, v, output_projection, model_.tensor_data(output_projection));
+                if (!output) { fused_attention = false; break; }
+                ++gpu_batch_submissions_;
+                ++gpu_attention_batches_;
+                gpu_attention_tokens_ += count;
+                attention_output_values.insert(attention_output_values.end(), output->begin(), output->end());
+            }
+        }
+        if (!fused_attention) {
+            cpu_attention_tokens_ += token_count;
+            std::vector<float> attended(token_count * query_width);
+            for (std::size_t token = 0; token < token_count; ++token)
+                kv_cache_.attend(layer, token, std::span<const float>(query).subspan(token * query_width, query_width),
+                                 std::span<float>(attended).subspan(token * query_width, query_width));
+            auto attention_outputs = matvec_token_batch({prefix + "attn_output.weight"}, attended,
+                                                         token_count, query_width);
+            attention_output_values = std::move(attention_outputs[0]);
+        }
+        if (attention_output_values.size() != hidden.size())
             throw std::runtime_error("largura da projecao de atencao inesperada no prefill em lote");
-        hidden = std::move(attention_outputs[0]);
+        hidden = std::move(attention_output_values);
         for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] += residual[i];
 
         const auto ffn_residual = hidden;
@@ -775,6 +820,9 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     gpu_fused_mlp_submissions_ = 0;
     gpu_single_matvec_calls_ = 0;
     cpu_matvec_fallbacks_ = 0;
+    gpu_attention_batches_ = 0;
+    cpu_attention_tokens_ = 0;
+    gpu_attention_tokens_ = 0;
     if (vulkan_) vulkan_->reset_submission_counters();
     reset();
     const auto prompt_ids = tokenizer_.encode(format_chat_prompt(messages, model_.info()));
@@ -782,6 +830,10 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     if (prompt_ids.size() > config_.context_length ||
         options.max_tokens > config_.context_length - prompt_ids.size())
         throw std::out_of_range("prompt e resposta excedem contexto configurado");
+    // The CPU attention path is faster for short interactive contexts. Choose
+    // one path for the whole sequence so the device KV mirror never goes stale.
+    constexpr std::size_t gpu_attention_min_sequence = 64;
+    gpu_attention_preferred_ = prompt_ids.size() + options.max_tokens >= gpu_attention_min_sequence;
 
     std::mt19937_64 random(options.seed);
     const auto prefill_start = std::chrono::steady_clock::now();
@@ -829,6 +881,9 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
     result.gpu_fused_mlp_submissions = gpu_fused_mlp_submissions_;
     result.gpu_single_matvec_calls = gpu_single_matvec_calls_;
     result.cpu_matvec_fallbacks = cpu_matvec_fallbacks_;
+    result.gpu_attention_batches = gpu_attention_batches_;
+    result.cpu_attention_tokens = cpu_attention_tokens_;
+    result.gpu_attention_tokens = gpu_attention_tokens_;
     result.decode_forward_tokens = decode_forward_tokens;
     if (vulkan_) {
         result.vulkan_queue_submissions = vulkan_->queue_submission_count();
@@ -844,6 +899,7 @@ GenerationResult QwenRuntime::generate(const std::vector<ChatMessage>& messages,
 
 void QwenRuntime::reset() {
     kv_cache_.clear();
+    if (vulkan_) vulkan_->reset_kv_cache();
     for (auto& state : recurrent_states_) {
         std::fill(state.convolution.begin(), state.convolution.end(), 0.0f);
         std::fill(state.delta_state.begin(), state.delta_state.end(), 0.0f);

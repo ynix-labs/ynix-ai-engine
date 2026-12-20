@@ -22,6 +22,10 @@ public:
                            std::span<const float> key,
                            std::span<const float> value,
                            std::span<float> output);
+    void append(std::size_t layer, std::size_t position,
+                std::span<const float> key, std::span<const float> value);
+    void attend(std::size_t layer, std::size_t position,
+                std::span<const float> query, std::span<float> output);
     std::size_t context_length(std::size_t layer) const;
     void clear();
 private:

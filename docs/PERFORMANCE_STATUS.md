@@ -290,3 +290,22 @@ Build Release e `ctest` passaram com Vulkan ativo na RX 580 e com o ICD desativa
 | Qwen2.5 Coder 3B Q4_K_M | 395 → 251 (−144) | 109 | 763 | 7,32 tokens/s | 0 |
 
 Os IDs greedy repetiram; a resposta encerrou por EOS após sete forwards incrementais. O contador `Weight uploads` agora inclui submissões mistas que contêm cópias e cálculo. Essa alteração reduz 144 esperas durante a primeira carga, mas não muda a contagem de esperas no cache aquecido nem no decode. Não há evidência de aceleração sustentada; eliminar as 109 esperas por passo exige executar atenção e operadores intermediários na GPU.
+
+### Atenção causal e KV cache na GPU — 20/12/2026
+
+Adicionei um shader Vulkan de atenção causal GQA. Para Qwen2 e Qwen3, o runtime copia os K/V do lote atual para buffers device-local, calcula a atenção causal e executa a projeção O no mesmo command buffer. O prefill usa blocos de até 128 tokens; o decode envia um token por vez. O cache GPU é mantido por camada e reiniciado junto com o KV da CPU. O caminho ainda depende da saída QKV na CPU e da fence para receber a projeção O, então não reduz o número de esperas por passo. Qwen3.5 e contextos acima de 4.096 continuam no caminho CPU.
+
+O teste sintético compara a atenção causal GQA e a projeção contra `CpuKvCache` + `cpu_matvec` em dois lotes (5 e 2 tokens), incluindo o prefixo causal dentro de cada lote. O erro absoluto fica abaixo de `2e-4`; cada lote usa exatamente uma submissão e uma espera. Build Release e `ctest` passaram na RX 580 e com o ICD Vulkan desativado.
+
+A/B na RX 580, mesmo prompt gerado por 20 registros numerados, mesma build Release, oito tokens solicitados. O executável base era uma cópia local do commit `8ebd359`, anterior ao shader de atenção. Os IDs gerados coincidiram integralmente em cada par:
+
+| Modelo | Tokens de prompt (inclui template) | Prefill base → novo | Decode base → novo | IDs greedy (iguais) | Fallback CPU |
+|---|---:|---:|---:|---|---:|
+| Huihui Qwen3 4B Q4_K_M | 559 | 118,55 s → 82,69 s (−30,2%) | 3,45 → 5,11 tokens/s | `28867 3070 16 24 63527 334 54762 5553` | 0 |
+| Qwen2.5 Coder 3B Q4_K_M | 580 | 80,39 s → 70,59 s (−12,2%) | 5,82 → 6,77 tokens/s | `28867 63527 220 16 264 220 17 15` | 0 |
+
+Na medição longa de quatro tokens, o pico de alocações device-local do engine foi 3.568,7 MiB no Qwen3 e 2.170,6 MiB no Qwen2.5, incluindo pesos e KV. A proteção de orçamento recusa a reserva do cache quando não há margem, e o runtime usa o caminho CPU para aquela camada. O conjunto atual cabe na RX 580 de 8 GiB; placas menores, competição por VRAM e alocação sob pressão ainda precisam de teste dedicado. O caminho GPU é selecionado quando a soma de tokens do prompt e do limite de geração alcança 64; abaixo disso, atenção e KV permanecem na CPU para evitar o dispatch e a reserva de cache. No benchmark `Oi` + oito tokens, essa configuração executou 576 tokens de atenção na CPU, zero lotes de atenção GPU e mediu 5,95 tokens/s no decode aquecido, contra 6,38 na linha anterior. A amostra curta não mostra ganho; a aceleração medida é para contexto longo.
+
+Com o orçamento de pesos limitado a 1 MiB, o Qwen2.5 executou a geração de `Oi` até EOS com 11 IDs e sem alocações do KV no device: `GPU attention = 0`, pesos Vulkan residentes `0,0 MiB` e pico device-local `2,5 MiB` (buffers básicos do backend). O prompt tinha 41 tokens e o limite solicitado de 64 ativou a tentativa GPU; o limite de pesos foi detectado antes da reserva do KV, e o runtime concluiu no caminho CPU. Essa verificação cobre fallback forçado pelo cache de pesos, não pressão concorrente real do driver.
+
+O shader de atenção foi ajustado para calcular e guardar cada probabilidade softmax uma vez por consulta, reutilizando-a ao acumular todas as dimensões de V. No Qwen2.5, uma execução do benchmark longo com quatro tokens solicitados processou 580 tokens de prompt a 8,88 tokens/s e decodificou a 7,96 tokens/s; foram 288 lotes de atenção GPU, 20.988 tokens de consulta GPU e zero tokens no caminho CPU. A geração repetiu os IDs greedy dentro da rodada. Como esta amostra não foi alternada contra um build anterior sob as mesmas condições, ela registra o estado medido, sem atribuir um ganho numérico à micro-otimização.

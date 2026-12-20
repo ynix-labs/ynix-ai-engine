@@ -82,11 +82,16 @@ void CpuKvCache::append_and_attend(std::size_t layer_index, std::size_t position
                                    std::span<const float> key,
                                    std::span<const float> value,
                                    std::span<float> output) {
+    append(layer_index, position, key, value);
+    attend(layer_index, position, query, output);
+}
+
+void CpuKvCache::append(std::size_t layer_index, std::size_t position,
+                        std::span<const float> key, std::span<const float> value) {
     if (layer_index >= layers_.size()) throw std::out_of_range("indice de camada KV fora do cache");
     if (position >= max_context_) throw std::out_of_range("contexto excede capacidade do KV cache");
-    const auto query_width = query_heads_ * head_dimension_;
     const auto kv_width = kv_heads_ * head_dimension_;
-    if (query.size() != query_width || output.size() != query_width || key.size() != kv_width || value.size() != kv_width)
+    if (key.size() != kv_width || value.size() != kv_width)
         throw std::invalid_argument("largura de Q/K/V nao corresponde a configuracao GQA");
     auto& layer = layers_[layer_index];
     const auto current_length = layer.keys.size() / kv_width;
@@ -94,6 +99,19 @@ void CpuKvCache::append_and_attend(std::size_t layer_index, std::size_t position
         throw std::invalid_argument("KV cache exige posicoes sequenciais por camada");
     layer.keys.insert(layer.keys.end(), key.begin(), key.end());
     layer.values.insert(layer.values.end(), value.begin(), value.end());
+}
+
+void CpuKvCache::attend(std::size_t layer_index, std::size_t position,
+                        std::span<const float> query, std::span<float> output) {
+    if (layer_index >= layers_.size()) throw std::out_of_range("indice de camada KV fora do cache");
+    if (position >= max_context_) throw std::out_of_range("contexto excede capacidade do KV cache");
+    const auto query_width = query_heads_ * head_dimension_;
+    const auto kv_width = kv_heads_ * head_dimension_;
+    if (query.size() != query_width || output.size() != query_width)
+        throw std::invalid_argument("largura de Q nao corresponde a configuracao GQA");
+    auto& layer = layers_[layer_index];
+    if (layer.keys.size() < (position + 1) * kv_width || layer.values.size() < layer.keys.size())
+        throw std::invalid_argument("KV cache nao contem todo o prefixo causal solicitado");
 
     const float scale = 1.0f / std::sqrt(static_cast<float>(head_dimension_));
     const std::size_t heads_per_kv = query_heads_ / kv_heads_;

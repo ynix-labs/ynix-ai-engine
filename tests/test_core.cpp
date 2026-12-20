@@ -439,6 +439,64 @@ void test_vulkan_batched_weight_uploads() {
     }
 }
 
+void test_vulkan_causal_attention_and_output_projection() {
+    std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
+    try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
+    catch (const std::exception& error) {
+        std::cout << "Vulkan causal attention test skipped: " << error.what() << '\n';
+        return;
+    }
+
+    constexpr std::size_t query_heads = 4, kv_heads = 2, head_dimension = 4, query_width = 16, kv_width = 8;
+    const ynix_ai_engine::TensorInfo projection{"attention_output", {query_width, query_width}, 0, 0};
+    std::vector<float> weight_values(query_width * query_width);
+    for (std::size_t i = 0; i < weight_values.size(); ++i)
+        weight_values[i] = static_cast<float>(static_cast<int>(i % 13) - 6) * 0.03125f;
+    std::vector<std::byte> weight_bytes(weight_values.size() * sizeof(float));
+    std::memcpy(weight_bytes.data(), weight_values.data(), weight_bytes.size());
+
+    ynix_ai_engine::CpuKvCache reference(1, 8, query_heads, kv_heads, head_dimension);
+    backend->reset_submission_counters();
+    std::size_t position = 0;
+    for (const std::size_t chunk_size : {std::size_t{5}, std::size_t{2}}) {
+        std::vector<float> queries(chunk_size * query_width);
+        std::vector<float> keys(chunk_size * kv_width);
+        std::vector<float> values(chunk_size * kv_width);
+        for (std::size_t i = 0; i < queries.size(); ++i)
+            queries[i] = std::sin(static_cast<float>(position * query_width + i) * 0.13f);
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            const auto absolute = position * kv_width + i;
+            keys[i] = std::cos(static_cast<float>(absolute) * 0.19f);
+            values[i] = std::sin(static_cast<float>(absolute) * 0.07f) * 0.5f;
+        }
+        for (std::size_t token = 0; token < chunk_size; ++token)
+            reference.append(0, position + token,
+                             std::span<const float>(keys).subspan(token * kv_width, kv_width),
+                             std::span<const float>(values).subspan(token * kv_width, kv_width));
+
+        const auto outputs = backend->try_attention_output_batch(
+            0, position, 8, chunk_size, query_heads, kv_heads, head_dimension,
+            queries, keys, values, projection, weight_bytes);
+        require(outputs.has_value(), "Vulkan attention+projection batch did not execute");
+        require(outputs->size() == chunk_size * query_width,
+                "Vulkan attention+projection batch returned the wrong shape");
+        for (std::size_t token = 0; token < chunk_size; ++token) {
+            std::vector<float> attended(query_width);
+            reference.attend(0, position + token,
+                std::span<const float>(queries).subspan(token * query_width, query_width), attended);
+            const auto expected = ynix_ai_engine::cpu_matvec(projection, weight_bytes, attended);
+            for (std::size_t i = 0; i < query_width; ++i)
+                near((*outputs)[token * query_width + i], expected[i], 2e-4f,
+                     "Vulkan causal attention differs from CPU attention+projection");
+        }
+        position += chunk_size;
+    }
+    require(backend->queue_submission_count() == 2 && backend->fence_wait_count() == 2,
+            "Vulkan attention and output projection did not stay in one submit per batch");
+    require(backend->weight_upload_submission_count() == 1,
+            "Vulkan attention output weights were not uploaded with their first projection");
+}
+
 void test_vulkan_scalar_weight_types() {
     std::unique_ptr<ynix_ai_engine::VulkanBackend> backend;
     try { backend = std::make_unique<ynix_ai_engine::VulkanBackend>(); }
@@ -1100,6 +1158,11 @@ void test_generation_stops_on_eos_and_respects_token_limit() {
                 "generation did not stop at the configured token limit");
         require(result.decode_forward_tokens == 2,
                 "decode-forward counter does not match the incremental steps for a length-limited response");
+        const auto expected_cpu_attention_tokens = runtime.config().layer_count *
+            (result.prompt_tokens + result.decode_forward_tokens);
+        require(result.cpu_attention_tokens + result.gpu_attention_tokens ==
+                    expected_cpu_attention_tokens,
+                "attention backend counters omit one or more prefill/decode attention steps");
         require(result.text == "aaa" && streamed == "aaa",
                 "generation text or token callback differs from generated IDs");
 
@@ -1137,6 +1200,7 @@ int main() {
         test_cpu_quantized_matvec();
         test_vulkan_quantized_matvec();
         test_vulkan_batched_weight_uploads();
+        test_vulkan_causal_attention_and_output_projection();
         test_vulkan_scalar_weight_types();
         test_vulkan_fused_swiglu();
         test_cpu_load_fp16_subnormals();

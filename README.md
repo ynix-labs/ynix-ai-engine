@@ -4,9 +4,9 @@ Engine independente de inferência local, escrita em C++20. O runtime e os kerne
 
 ## 🎯 Estado atual
 
-A engine lê GGUF e executa Qwen2/Qwen3 na CPU ou na GPU por Vulkan. O backend GPU inclui kernels GEMV Q4_K/Q6_K, agrupa projeções independentes e pode recorrer à CPU quando uma operação não é suportada ou o cache Vulkan atinge seu limite. O servidor HTTP oferece geração em fluxo SSE.
+A engine lê GGUF e executa Qwen2/Qwen3 na CPU ou na GPU por Vulkan. O backend GPU inclui kernels GEMV Q4_K/Q6_K, atenção causal GQA com KV cache device-local para Qwen2/Qwen3, projeções agrupadas e fallback CPU quando uma alocação não cabe. O servidor HTTP oferece geração em fluxo SSE.
 
-Na Radeon RX 580, quatro rodadas curtas aquecidas mediram decode médio de 6,14 tokens/s no Qwen3 e 7,73 no Qwen2.5 Coder. O prefill em lote está em validação: benchmarks curtos repetidos e prompts de 551 tokens nos dois modelos preservaram os IDs greedy, sem fallback CPU. A v1.0 permanece incompleta; ainda faltam validação numérica integral, mais benchmarks longos, contextos extensos e outros critérios. Acompanhe o [progresso por etapas](docs/PROGRESS.md), o [roadmap](ROADMAP.md) e o [relatório de desempenho](docs/PERFORMANCE_STATUS.md).
+Na RX 580, um prompt reproduzível de 559 tokens no Qwen3 reduziu o prefill de 118,55 s para 82,69 s; no Qwen2.5, com 580 tokens, caiu de 80,39 s para 70,59 s. Os IDs greedy coincidiram com o build anterior nos dois modelos. Para sequências previstas com 64 tokens ou mais, a atenção na GPU mantém o KV cache local; sequências menores usam atenção CPU para evitar o custo de alocação e dispatch. Se faltar orçamento ou o formato não for suportado, o runtime recorre ao caminho CPU. A v1.0 permanece incompleta: ainda faltam validação numérica integral, contextos próximos ao limite, mais medições controladas e reduzir esperas por token. Acompanhe o [progresso por etapas](docs/PROGRESS.md), o [roadmap](ROADMAP.md) e o [relatório de desempenho](docs/PERFORMANCE_STATUS.md).
 
 ## 📦 Modelos-alvo
 

@@ -244,6 +244,9 @@ int run(int argc, char** argv) {
                           << " s (" << decode_rate << " tokens/s)\n"
                           << "  Vulkan batch submissions: " << result.gpu_batch_submissions << '\n'
                           << "  Fused Vulkan MLP submissions: " << result.gpu_fused_mlp_submissions << '\n'
+                          << "  Vulkan attention batches: " << result.gpu_attention_batches << '\n'
+                          << "  Vulkan attention tokens: " << result.gpu_attention_tokens << '\n'
+                          << "  CPU attention tokens: " << result.cpu_attention_tokens << '\n'
                           << "  Vulkan single matvec calls: " << result.gpu_single_matvec_calls << '\n'
                           << "  CPU matvec fallbacks: " << result.cpu_matvec_fallbacks << '\n'
                           << "  Vulkan queue submissions: " << result.vulkan_queue_submissions << '\n'
@@ -284,7 +287,8 @@ int run(int argc, char** argv) {
                 std::cout << "Configured Vulkan weight-cache limit: "
                           << gpu_memory_limit_bytes(argc, argv, 6) / (1024 * 1024) << " MiB\n";
             std::cout << "Run\tPrompt tokens/s\tDecode tokens/s\tPrompt seconds\tDecode seconds"
-                         "\tVulkan batches\tFused MLP\tVulkan singles\tCPU fallbacks"
+                         "\tVulkan batches\tFused MLP\tGPU attention batches\tGPU attention tokens\tCPU attention tokens"
+                         "\tVulkan singles\tCPU fallbacks"
                          "\tPrefill submits\tPrefill waits\tDecode submits\tDecode waits"
                          "\tDecode steps\tWeight uploads\n";
             for (std::size_t run_index = 0; run_index < runs; ++run_index) {
@@ -302,6 +306,8 @@ int run(int argc, char** argv) {
                           << prompt_rate << '\t' << decode_rate << '\t'
                           << result.prefill_seconds << '\t' << result.decode_seconds << '\t'
                           << result.gpu_batch_submissions << '\t' << result.gpu_fused_mlp_submissions << '\t'
+                          << result.gpu_attention_batches << '\t' << result.gpu_attention_tokens << '\t'
+                          << result.cpu_attention_tokens << '\t'
                           << result.gpu_single_matvec_calls << '\t'
                           << result.cpu_matvec_fallbacks << '\t'
                           << result.prefill_vulkan_queue_submissions << '\t'

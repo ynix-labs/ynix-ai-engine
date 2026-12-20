@@ -61,6 +61,9 @@ struct GenerationResult {
     std::size_t gpu_fused_mlp_submissions{};
     std::size_t gpu_single_matvec_calls{};
     std::size_t cpu_matvec_fallbacks{};
+    std::size_t gpu_attention_batches{};
+    std::size_t cpu_attention_tokens{};
+    std::size_t gpu_attention_tokens{};
     std::size_t vulkan_queue_submissions{};
     std::size_t vulkan_fence_waits{};
     std::size_t vulkan_weight_upload_submissions{};
@@ -112,6 +115,10 @@ private:
     mutable std::size_t gpu_fused_mlp_submissions_{};
     mutable std::size_t gpu_single_matvec_calls_{};
     mutable std::size_t cpu_matvec_fallbacks_{};
+    mutable std::size_t gpu_attention_batches_{};
+    mutable std::size_t cpu_attention_tokens_{};
+    mutable std::size_t gpu_attention_tokens_{};
+    bool gpu_attention_preferred_{true};
 
     const TensorInfo& tensor(const std::string& name) const;
     bool has_tensor(const std::string& name) const;

@@ -1,0 +1,80 @@
+#version 450
+
+// One 128-lane workgroup processes one query head. This intentionally targets
+// the configured 4096-token v1 context limit and uses modest shared memory.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer QueryBuffer { float query[]; };
+layout(set = 0, binding = 1, std430) readonly buffer KeyBuffer { float keys[]; };
+layout(set = 0, binding = 2, std430) readonly buffer ValueBuffer { float values[]; };
+layout(set = 0, binding = 3, std430) writeonly buffer AttentionBuffer { float attended[]; };
+layout(push_constant) uniform Parameters {
+    uint query_heads;
+    uint kv_heads;
+    uint head_dimension;
+    uint past_length;
+    uint token_count;
+} parameters;
+
+shared float scores[4096];
+shared float reductions[128];
+shared float maximum_score;
+shared float denominator;
+
+void main() {
+    uint head = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint current_token = gl_WorkGroupID.y;
+    if (head >= parameters.query_heads || current_token >= parameters.token_count) return;
+    uint context_length = parameters.past_length + current_token + 1u;
+    uint head_dimension = parameters.head_dimension;
+    uint heads_per_kv = parameters.query_heads / parameters.kv_heads;
+    uint kv_head = head / heads_per_kv;
+    uint kv_stride = parameters.kv_heads * head_dimension;
+    uint query_base = current_token * parameters.query_heads * head_dimension + head * head_dimension;
+    uint kv_base = kv_head * head_dimension;
+    float scale = inversesqrt(float(head_dimension));
+
+    for (uint token = lane; token < context_length; token += 128u) {
+        float dot = 0.0;
+        uint token_base = token * kv_stride + kv_base;
+        for (uint i = 0u; i < head_dimension; ++i)
+            dot += query[query_base + i] * keys[token_base + i];
+        scores[token] = dot * scale;
+    }
+    barrier();
+
+    float local_maximum = -3.402823466e+38;
+    for (uint token = lane; token < context_length; token += 128u)
+        local_maximum = max(local_maximum, scores[token]);
+    reductions[lane] = local_maximum;
+    barrier();
+    if (lane == 0u) {
+        maximum_score = reductions[0];
+        for (uint i = 1u; i < 128u; ++i) maximum_score = max(maximum_score, reductions[i]);
+    }
+    barrier();
+
+    float local_sum = 0.0;
+    for (uint token = lane; token < context_length; token += 128u)
+        local_sum += exp(scores[token] - maximum_score);
+    reductions[lane] = local_sum;
+    barrier();
+    if (lane == 0u) {
+        denominator = 0.0;
+        for (uint i = 0u; i < 128u; ++i) denominator += reductions[i];
+    }
+    barrier();
+
+    for (uint token = lane; token < context_length; token += 128u)
+        scores[token] = exp(scores[token] - maximum_score) / denominator;
+    barrier();
+
+    for (uint dimension = lane; dimension < head_dimension; dimension += 128u) {
+        float sum = 0.0;
+        for (uint token = 0u; token < context_length; ++token) {
+            uint token_base = token * kv_stride + kv_base;
+            sum += scores[token] * values[token_base + dimension];
+        }
+        attended[query_base + dimension] = sum;
+    }
+}

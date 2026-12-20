@@ -39,3 +39,4 @@ function Compile-ShaderHeader([string] $shaderName, [string] $arrayName) {
 
 Compile-ShaderHeader 'quantized_gemv.comp' 'quantized_gemv_spirv'
 Compile-ShaderHeader 'silu_gate.comp' 'silu_gate_spirv'
+Compile-ShaderHeader 'causal_attention.comp' 'causal_attention_spirv'

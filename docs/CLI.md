@@ -34,6 +34,8 @@ $engine = '.\build\Ynix AI Engine.exe'
 
 Cada rodada também separa submissões Vulkan e esperas de fence do prefill e do decode. `Decode steps` conta os forwards incrementais; divida `Decode waits` por esse valor para ver a média de esperas por token. `Weight uploads` contabiliza submissões que contêm cópias de pesos para o cache Vulkan; essas cópias podem compartilhar o command buffer com a projeção que as consome. A primeira rodada inclui carregamento e aquecimento, por isso o benchmark também apresenta a média sustentada sem a primeira rodada.
 
+`GPU attention batches` conta dispatches em lote do shader causal; `GPU attention tokens` conta as linhas de consulta processadas nesses lotes. `CPU attention tokens` conta tokens cuja atenção foi calculada no caminho CPU, inclusive quando o cache GPU não coube no orçamento ou o caso não é suportado.
+
 `--gpu-memory-limit-mib` também pode ser usado no benchmark para repetir medições com fallback por falta de espaço no cache de pesos. Informe primeiro o limite de tokens e o número de repetições, depois a opção.
 
 Ao final, `benchmark` também informa o pico de working set e de memória privada do processo, o peso residente no cache Vulkan e o pico das alocações device-local feitas pelo engine. A métrica Vulkan conta as alocações `VkDeviceMemory` da própria engine e não inclui outros processos nem mostra a ocupação total da placa.

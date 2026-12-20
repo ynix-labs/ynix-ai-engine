@@ -5,6 +5,7 @@
 
 #include "quantized_gemv_spirv.hpp"
 #include "silu_gate_spirv.hpp"
+#include "causal_attention_spirv.hpp"
 
 #include <algorithm>
 #include <array>
@@ -38,6 +39,12 @@ struct VulkanBackend::Impl {
         const std::byte* key{};
         std::span<const std::byte> bytes;
     };
+    struct DeviceKvCache {
+        Buffer keys;
+        Buffer values;
+        std::size_t length{};
+        bool disabled{};
+    };
 
     VkInstance instance{VK_NULL_HANDLE};
     VkPhysicalDevice physical_device{VK_NULL_HANDLE};
@@ -48,11 +55,15 @@ struct VulkanBackend::Impl {
     VkCommandPool command_pool{VK_NULL_HANDLE};
     VkCommandBuffer command_buffer{VK_NULL_HANDLE};
     VkDescriptorSetLayout descriptor_layout{VK_NULL_HANDLE};
+    VkDescriptorSetLayout attention_descriptor_layout{VK_NULL_HANDLE};
     VkDescriptorPool descriptor_pool{VK_NULL_HANDLE};
     std::array<VkDescriptorSet, 4> descriptor_sets{};
+    VkDescriptorSet attention_descriptor_set{VK_NULL_HANDLE};
     VkPipelineLayout pipeline_layout{VK_NULL_HANDLE};
+    VkPipelineLayout attention_pipeline_layout{VK_NULL_HANDLE};
     VkPipeline pipeline{VK_NULL_HANDLE};
     VkPipeline silu_pipeline{VK_NULL_HANDLE};
+    VkPipeline attention_pipeline{VK_NULL_HANDLE};
     VkPhysicalDeviceProperties properties{};
     VkPhysicalDeviceMemoryProperties memory_properties{};
     std::string name;
@@ -77,6 +88,7 @@ struct VulkanBackend::Impl {
     Buffer temporary;
     std::unordered_map<const std::byte*, Buffer> weight_buffers;
     std::unordered_map<const std::byte*, bool> rejected_weights;
+    std::vector<DeviceKvCache> device_kv_caches;
     VkDeviceSize staging_capacity{16u * 1024u * 1024u};
 
     explicit Impl(std::size_t weight_budget) : configured_weight_budget(weight_budget) {
@@ -215,6 +227,20 @@ struct VulkanBackend::Impl {
         descriptor_info.pBindings = bindings.data();
         check_vk(vkCreateDescriptorSetLayout(device, &descriptor_info, nullptr, &descriptor_layout), "vkCreateDescriptorSetLayout");
 
+        std::array<VkDescriptorSetLayoutBinding, 4> attention_bindings{};
+        for (std::uint32_t i = 0; i < attention_bindings.size(); ++i) {
+            attention_bindings[i].binding = i;
+            attention_bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            attention_bindings[i].descriptorCount = 1;
+            attention_bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo attention_descriptor_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        attention_descriptor_info.bindingCount = static_cast<std::uint32_t>(attention_bindings.size());
+        attention_descriptor_info.pBindings = attention_bindings.data();
+        check_vk(vkCreateDescriptorSetLayout(device, &attention_descriptor_info, nullptr,
+                                             &attention_descriptor_layout),
+                 "vkCreateDescriptorSetLayout(attention)");
+
         VkPushConstantRange push_range{};
         push_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         push_range.offset = 0;
@@ -259,10 +285,40 @@ struct VulkanBackend::Impl {
         vkDestroyShaderModule(device, silu_shader, nullptr);
         check_vk(silu_pipeline_result, "vkCreateComputePipelines(silu)");
 
+        VkPushConstantRange attention_push_range{};
+        attention_push_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        attention_push_range.offset = 0;
+        attention_push_range.size = sizeof(std::array<std::uint32_t, 5>);
+        VkPipelineLayoutCreateInfo attention_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        attention_layout_info.setLayoutCount = 1;
+        attention_layout_info.pSetLayouts = &attention_descriptor_layout;
+        attention_layout_info.pushConstantRangeCount = 1;
+        attention_layout_info.pPushConstantRanges = &attention_push_range;
+        check_vk(vkCreatePipelineLayout(device, &attention_layout_info, nullptr, &attention_pipeline_layout),
+                 "vkCreatePipelineLayout(attention)");
+
+        VkShaderModuleCreateInfo attention_shader_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        attention_shader_info.codeSize = detail::causal_attention_spirv.size() * sizeof(std::uint32_t);
+        attention_shader_info.pCode = detail::causal_attention_spirv.data();
+        VkShaderModule attention_shader = VK_NULL_HANDLE;
+        check_vk(vkCreateShaderModule(device, &attention_shader_info, nullptr, &attention_shader),
+                 "vkCreateShaderModule(attention)");
+        VkPipelineShaderStageCreateInfo attention_stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        attention_stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        attention_stage.module = attention_shader;
+        attention_stage.pName = "main";
+        VkComputePipelineCreateInfo attention_pipeline_info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        attention_pipeline_info.stage = attention_stage;
+        attention_pipeline_info.layout = attention_pipeline_layout;
+        const auto attention_pipeline_result = vkCreateComputePipelines(
+            device, VK_NULL_HANDLE, 1, &attention_pipeline_info, nullptr, &attention_pipeline);
+        vkDestroyShaderModule(device, attention_shader, nullptr);
+        check_vk(attention_pipeline_result, "vkCreateComputePipelines(attention)");
+
         VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                       static_cast<std::uint32_t>(descriptor_sets.size() * 3)};
+                                       static_cast<std::uint32_t>(descriptor_sets.size() * 3 + 4)};
         VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pool_info.maxSets = static_cast<std::uint32_t>(descriptor_sets.size());
+        pool_info.maxSets = static_cast<std::uint32_t>(descriptor_sets.size() + 1);
         pool_info.poolSizeCount = 1;
         pool_info.pPoolSizes = &pool_size;
         check_vk(vkCreateDescriptorPool(device, &pool_info, nullptr, &descriptor_pool), "vkCreateDescriptorPool");
@@ -273,6 +329,12 @@ struct VulkanBackend::Impl {
         set_info.descriptorSetCount = static_cast<std::uint32_t>(descriptor_sets.size());
         set_info.pSetLayouts = set_layouts.data();
         check_vk(vkAllocateDescriptorSets(device, &set_info, descriptor_sets.data()), "vkAllocateDescriptorSets");
+        VkDescriptorSetAllocateInfo attention_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        attention_set_info.descriptorPool = descriptor_pool;
+        attention_set_info.descriptorSetCount = 1;
+        attention_set_info.pSetLayouts = &attention_descriptor_layout;
+        check_vk(vkAllocateDescriptorSets(device, &attention_set_info, &attention_descriptor_set),
+                 "vkAllocateDescriptorSets(attention)");
         staging = create_buffer(staging_capacity,
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
@@ -283,6 +345,10 @@ struct VulkanBackend::Impl {
     void cleanup() noexcept {
         if (device != VK_NULL_HANDLE) vkDeviceWaitIdle(device);
         for (auto& [_, buffer] : weight_buffers) destroy_buffer(buffer);
+        for (auto& cache : device_kv_caches) {
+            destroy_buffer(cache.keys);
+            destroy_buffer(cache.values);
+        }
         destroy_buffer(staging);
         destroy_buffer(input);
         destroy_buffer(output);
@@ -291,8 +357,13 @@ struct VulkanBackend::Impl {
             if (descriptor_pool != VK_NULL_HANDLE) vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
             if (pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, pipeline, nullptr);
             if (silu_pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, silu_pipeline, nullptr);
+            if (attention_pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, attention_pipeline, nullptr);
             if (pipeline_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, pipeline_layout, nullptr);
+            if (attention_pipeline_layout != VK_NULL_HANDLE)
+                vkDestroyPipelineLayout(device, attention_pipeline_layout, nullptr);
             if (descriptor_layout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, descriptor_layout, nullptr);
+            if (attention_descriptor_layout != VK_NULL_HANDLE)
+                vkDestroyDescriptorSetLayout(device, attention_descriptor_layout, nullptr);
             if (command_pool != VK_NULL_HANDLE) vkDestroyCommandPool(device, command_pool, nullptr);
             if (submit_fence != VK_NULL_HANDLE) vkDestroyFence(device, submit_fence, nullptr);
             vkDestroyDevice(device, nullptr);
@@ -363,7 +434,7 @@ struct VulkanBackend::Impl {
     void ensure_host_buffer(Buffer& buffer, VkDeviceSize needed) {
         if (buffer.size >= needed) return;
         destroy_buffer(buffer);
-        buffer = create_buffer(needed, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        buffer = create_buffer(needed, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
     }
 
@@ -1143,6 +1214,213 @@ struct VulkanBackend::Impl {
             return std::nullopt;
         }
     }
+
+    std::optional<std::vector<float>> attention_output_batch(
+        std::size_t layer, std::size_t position, std::size_t max_context, std::size_t token_count,
+        std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
+        std::span<const float> queries, std::span<const float> keys, std::span<const float> values,
+        const TensorInfo& output_tensor, std::span<const std::byte> output_weights) {
+        if (query_heads == 0 || kv_heads == 0 || head_dimension == 0 || query_heads % kv_heads != 0 ||
+            token_count == 0 || token_count > 128 || max_context == 0 || max_context > 4096 ||
+            position > max_context || token_count > max_context - position ||
+            properties.limits.maxComputeSharedMemorySize < 4096u * sizeof(float) + 128u * sizeof(float) + 2u * sizeof(float) ||
+            query_heads > properties.limits.maxComputeWorkGroupCount[0] ||
+            token_count > properties.limits.maxComputeWorkGroupCount[1] ||
+            query_heads > std::numeric_limits<std::size_t>::max() / head_dimension ||
+            query_heads * head_dimension > std::numeric_limits<std::size_t>::max() / token_count ||
+            kv_heads > std::numeric_limits<std::size_t>::max() / head_dimension ||
+            kv_heads * head_dimension > std::numeric_limits<std::size_t>::max() / token_count)
+            return std::nullopt;
+        const auto query_width = query_heads * head_dimension;
+        const auto kv_width = kv_heads * head_dimension;
+        if (queries.size() != query_width * token_count || keys.size() != kv_width * token_count ||
+            values.size() != kv_width * token_count ||
+            kv_width > std::numeric_limits<std::size_t>::max() / max_context / sizeof(float))
+            return std::nullopt;
+        if (output_tensor.dimensions.size() < 2 || output_tensor.dimensions[0] != query_width ||
+            (output_tensor.type != 0 && output_tensor.type != 1 && output_tensor.type != 8 &&
+             output_tensor.type != 12 && output_tensor.type != 13 && output_tensor.type != 14 &&
+             output_tensor.type != 30)) return std::nullopt;
+        const auto block_width = output_tensor.type == 8 ? std::size_t{32} :
+            (output_tensor.type == 0 || output_tensor.type == 1 || output_tensor.type == 30)
+                ? std::size_t{1} : std::size_t{256};
+        if (query_width % block_width != 0) return std::nullopt;
+        std::uint64_t rows64 = 1;
+        for (std::size_t i = 1; i < output_tensor.dimensions.size(); ++i) {
+            if (output_tensor.dimensions[i] == 0 || rows64 > UINT64_MAX / output_tensor.dimensions[i])
+                return std::nullopt;
+            rows64 *= output_tensor.dimensions[i];
+        }
+        if (rows64 == 0 || rows64 > UINT32_MAX || rows64 > properties.limits.maxComputeWorkGroupCount[0])
+            return std::nullopt;
+        const auto rows = static_cast<std::size_t>(rows64);
+        const auto row_bytes = output_tensor.type == 0 ? query_width * 4 :
+            (output_tensor.type == 1 || output_tensor.type == 30) ? query_width * 2 :
+            query_width / block_width * (output_tensor.type == 8 ? 34 : output_tensor.type == 12 ? 144 :
+                                         output_tensor.type == 13 ? 176 : 210);
+        if (row_bytes == 0 || rows > output_weights.size() / row_bytes ||
+            rows * row_bytes > properties.limits.maxStorageBufferRange ||
+            rows > properties.limits.maxStorageBufferRange / sizeof(float)) return std::nullopt;
+        const auto query_width_bytes = query_width * sizeof(float);
+        const auto kv_width_bytes = kv_width * sizeof(float);
+        if (query_width_bytes > std::numeric_limits<std::size_t>::max() / token_count ||
+            kv_width_bytes > std::numeric_limits<std::size_t>::max() / token_count / 2 ||
+            rows > std::numeric_limits<std::size_t>::max() / token_count ||
+            rows * token_count > properties.limits.maxStorageBufferRange / sizeof(float))
+            return std::nullopt;
+        const auto query_bytes = query_width_bytes * token_count;
+        const auto kv_bytes = kv_width_bytes * token_count;
+        if (query_bytes > properties.limits.maxStorageBufferRange ||
+            kv_bytes > (properties.limits.maxStorageBufferRange - query_bytes) / 2)
+            return std::nullopt;
+        const auto input_bytes = query_bytes + 2 * kv_bytes;
+
+        try {
+            if (device_kv_caches.size() <= layer) device_kv_caches.resize(layer + 1);
+            auto& cache = device_kv_caches[layer];
+            if (cache.disabled || cache.length != position) return std::nullopt;
+            const auto required_weight_bytes = rows * row_bytes;
+            if (!weight_buffers.contains(output_weights.data()) &&
+                (rejected_weights.contains(output_weights.data()) ||
+                 required_weight_bytes > effective_weight_budget -
+                     std::min(effective_weight_budget, resident_weight_bytes))) {
+                cache.disabled = true;
+                return std::nullopt;
+            }
+            const auto kv_buffer_bytes = max_context * kv_width * sizeof(float);
+            if (kv_buffer_bytes > properties.limits.maxStorageBufferRange) return std::nullopt;
+            if (!cache.keys.handle) {
+                if (memory_budget_supported) refresh_memory_budget();
+                const auto available = memory_budget_supported ? available_local_memory :
+                    (local_memory > current_device_local_bytes ? local_memory - current_device_local_bytes : 0);
+                const auto safe_available = available - available / 4;
+                if (kv_buffer_bytes > safe_available / 2) {
+                    cache.disabled = true;
+                    return std::nullopt;
+                }
+                cache.keys = create_buffer(kv_buffer_bytes,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+                cache.values = create_buffer(kv_buffer_bytes,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+            }
+            const auto attention_bytes = query_bytes;
+            const auto output_values = rows * token_count;
+            const auto output_bytes = output_values * sizeof(float);
+            ensure_host_buffer(input, input_bytes);
+            ensure_host_buffer(output, output_bytes);
+            ensure_device_buffer(temporary, attention_bytes);
+            auto* mapped = static_cast<float*>(input.mapped);
+            std::memcpy(mapped, queries.data(), query_bytes);
+            std::memcpy(reinterpret_cast<std::byte*>(mapped) + query_bytes, keys.data(), kv_bytes);
+            std::memcpy(reinterpret_cast<std::byte*>(mapped) + query_bytes + kv_bytes, values.data(), kv_bytes);
+            const std::array<WeightUploadRequest, 1> upload_request{{
+                {output_weights.data(), output_weights.first(rows * row_bytes)}}};
+            auto& weight_buffer = *ensure_weights_batch(upload_request)[0];
+
+            const VkDescriptorBufferInfo attention_descriptors[4]{
+                {input.handle, 0, query_bytes},
+                {cache.keys.handle, 0, (position + token_count) * kv_width_bytes},
+                {cache.values.handle, 0, (position + token_count) * kv_width_bytes},
+                {temporary.handle, 0, attention_bytes}};
+            VkWriteDescriptorSet attention_writes[4]{};
+            for (std::uint32_t binding = 0; binding < 4; ++binding) {
+                attention_writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                attention_writes[binding].dstSet = attention_descriptor_set;
+                attention_writes[binding].dstBinding = binding;
+                attention_writes[binding].descriptorCount = 1;
+                attention_writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                attention_writes[binding].pBufferInfo = &attention_descriptors[binding];
+            }
+            vkUpdateDescriptorSets(device, 4, attention_writes, 0, nullptr);
+            const VkDescriptorBufferInfo projection_descriptors[3]{
+                {weight_buffer.handle, 0, rows * row_bytes},
+                {temporary.handle, 0, query_bytes},
+                {output.handle, 0, output_bytes}};
+            VkWriteDescriptorSet projection_writes[3]{};
+            for (std::uint32_t binding = 0; binding < 3; ++binding) {
+                projection_writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                projection_writes[binding].dstSet = descriptor_sets[0];
+                projection_writes[binding].dstBinding = binding;
+                projection_writes[binding].descriptorCount = 1;
+                projection_writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                projection_writes[binding].pBufferInfo = &projection_descriptors[binding];
+            }
+            vkUpdateDescriptorSets(device, 3, projection_writes, 0, nullptr);
+
+            const VkBufferCopy key_copy{query_bytes, position * kv_width_bytes, kv_bytes};
+            const VkBufferCopy value_copy{query_bytes + kv_bytes, position * kv_width_bytes, kv_bytes};
+            begin_commands();
+            vkCmdCopyBuffer(command_buffer, input.handle, cache.keys.handle, 1, &key_copy);
+            vkCmdCopyBuffer(command_buffer, input.handle, cache.values.handle, 1, &value_copy);
+            VkMemoryBarrier copy_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            copy_barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            copy_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(command_buffer,
+                VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &copy_barrier, 0, nullptr, 0, nullptr);
+            record_weight_upload_barrier();
+            vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, attention_pipeline);
+            vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, attention_pipeline_layout,
+                                    0, 1, &attention_descriptor_set, 0, nullptr);
+            const std::array<std::uint32_t, 5> attention_parameters{
+                static_cast<std::uint32_t>(query_heads), static_cast<std::uint32_t>(kv_heads),
+                static_cast<std::uint32_t>(head_dimension), static_cast<std::uint32_t>(position),
+                static_cast<std::uint32_t>(token_count)};
+            vkCmdPushConstants(command_buffer, attention_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(attention_parameters), attention_parameters.data());
+            vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(query_heads),
+                          static_cast<std::uint32_t>(token_count), 1);
+            VkMemoryBarrier attention_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            attention_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            attention_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                                 1, &attention_barrier, 0, nullptr, 0, nullptr);
+            vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
+                                    0, 1, &descriptor_sets[0], 0, nullptr);
+            const auto token_tiles = (token_count + 7) / 8;
+            const auto max_tiles_per_dispatch = static_cast<std::size_t>(properties.limits.maxComputeWorkGroupCount[1]);
+            for (std::size_t first_tile = 0; first_tile < token_tiles; first_tile += max_tiles_per_dispatch) {
+                const std::array<std::uint32_t, 8> projection_parameters{
+                    static_cast<std::uint32_t>(query_width), static_cast<std::uint32_t>(rows), output_tensor.type,
+                    0, static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(token_count),
+                    static_cast<std::uint32_t>(first_tile), static_cast<std::uint32_t>(query_width) | 0x80000000u};
+                vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                   0, sizeof(projection_parameters), projection_parameters.data());
+                const auto tile_count = std::min(max_tiles_per_dispatch, token_tiles - first_tile);
+                vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(rows),
+                              static_cast<std::uint32_t>(tile_count), 1);
+            }
+            VkBufferMemoryBarrier output_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            output_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            output_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            output_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            output_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            output_barrier.buffer = output.handle;
+            output_barrier.offset = 0;
+            output_barrier.size = output_bytes;
+            vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &output_barrier, 0, nullptr);
+            submit_commands();
+            cache.length = position + token_count;
+            std::vector<float> result(output_values);
+            std::memcpy(result.data(), output.mapped, output_bytes);
+            return result;
+        } catch (...) {
+            flush_pending_uploads_noexcept();
+            if (layer < device_kv_caches.size()) {
+                auto& cache = device_kv_caches[layer];
+                cache.disabled = true;
+                cache.length = 0;
+                destroy_buffer(cache.keys);
+                destroy_buffer(cache.values);
+            }
+            return std::nullopt;
+        }
+    }
 };
 
 VulkanBackend::VulkanBackend(std::size_t weight_cache_budget_bytes)
@@ -1167,6 +1445,9 @@ void VulkanBackend::reset_submission_counters() noexcept {
     impl_->fence_waits = 0;
     impl_->weight_upload_submissions = 0;
 }
+void VulkanBackend::reset_kv_cache() noexcept {
+    for (auto& cache : impl_->device_kv_caches) cache.length = 0;
+}
 
 std::optional<std::vector<float>> VulkanBackend::try_matvec(const TensorInfo& tensor,
                                                             std::span<const std::byte> weights,
@@ -1186,6 +1467,16 @@ std::optional<std::vector<std::vector<float>>> VulkanBackend::try_matvec_token_b
     std::size_t token_count,
     std::size_t input_width) {
     return impl_->matvec_token_batch(requests, token_major_inputs, token_count, input_width);
+}
+
+std::optional<std::vector<float>> VulkanBackend::try_attention_output_batch(
+    std::size_t layer, std::size_t position, std::size_t max_context, std::size_t token_count,
+    std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
+    std::span<const float> queries, std::span<const float> keys, std::span<const float> values,
+    const TensorInfo& output_projection, std::span<const std::byte> output_weights) {
+    return impl_->attention_output_batch(layer, position, max_context, token_count,
+                                         query_heads, kv_heads, head_dimension,
+                                         queries, keys, values, output_projection, output_weights);
 }
 
 std::optional<std::vector<float>> VulkanBackend::try_swiglu_down(

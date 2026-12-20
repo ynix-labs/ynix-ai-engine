@@ -37,6 +37,7 @@ public:
     std::size_t fence_wait_count() const noexcept;
     std::size_t weight_upload_submission_count() const noexcept;
     void reset_submission_counters() noexcept;
+    void reset_kv_cache() noexcept;
 
     // Returns no value for unsupported tensor types or an allocation failure;
     // callers can then use the CPU implementation.
@@ -55,6 +56,14 @@ public:
         std::span<const float> token_major_inputs,
         std::size_t token_count,
         std::size_t input_width);
+
+    // Appends one already-normalized/rotated Q/K/V token to a device-local KV
+    // cache, runs causal GQA attention and the output projection in one submit.
+    std::optional<std::vector<float>> try_attention_output_batch(
+        std::size_t layer, std::size_t position, std::size_t max_context, std::size_t token_count,
+        std::size_t query_heads, std::size_t kv_heads, std::size_t head_dimension,
+        std::span<const float> queries, std::span<const float> keys, std::span<const float> values,
+        const TensorInfo& output_projection, std::span<const std::byte> output_weights);
 
     // Runs gate/up projections, SwiGLU activation, and down for one or more token rows
     // in a single queue submission.
