@@ -1,6 +1,6 @@
 # 📦 Compatibilidade de modelos
 
-Última verificação: 19/12/2026. Esta matriz distingue a leitura estrutural do arquivo da inferência funcional. Um GGUF válido não significa que sua arquitetura já seja executada pelo runtime.
+Última verificação: 20/12/2026. Esta matriz distingue a leitura estrutural do arquivo da inferência funcional. Um GGUF válido não significa que sua arquitetura já seja executada pelo runtime.
 
 [← Índice da documentação](README.md) · [Roadmap da v1.0](../ROADMAP.md) · [Validação numérica](NUMERICAL_VALIDATION.md)
 
@@ -8,12 +8,12 @@
 
 ### Rodada adicional de Qwen
 
-Arquivos verificados em `%USERPROFILE%\Documents\Models` em 19/12/2026. `inspect --validate` confirma a estrutura GGUF e os limites dos tensores; geração foi executada separadamente. As gerações curtas abaixo são verificações funcionais, não certificação de respostas longas ou qualidade geral.
+Arquivos verificados em `%USERPROFILE%\Documents\Models`. `inspect --validate` confirma a estrutura GGUF e os limites dos tensores; geração foi executada separadamente. As gerações curtas abaixo são verificações funcionais, não certificação de respostas longas ou qualidade geral.
 
 | Modelo | Quantização / tamanho | Estrutura | Geração no Ynix | Resultado observado |
 |---|---|---|---|---|
-| Qwen3-0.6B Instruct | Q4_K_M, 484 MB | válida | sim | `Oi` iniciou resposta `<think>`; 16 tokens gerados nesta rodada |
-| Qwen3-1.7B Instruct | Q4_K_M, 1,28 GB | válida | sim | `Oi` iniciou resposta `<think>`; 16 tokens gerados nesta rodada |
+| Qwen3-0.6B Instruct | Q4_K_M, 484 MB | válida | sim | Geração atual de 24 tokens com prompt de 24 tokens; 7,84 tokens/s no prefill e 22,37 tokens/s no decode; resposta começou por `<think>`; sem fallback de matvec CPU; atenção CPU para requisição abaixo do limiar de 64 tokens |
+| Qwen3-1.7B Instruct | Q4_K_M, 1,28 GB | válida | sim | Geração atual de 24 tokens com prompt de 24 tokens; 3,73 tokens/s no prefill e 11,89 tokens/s no decode; resposta começou por `<think>`; sem fallback de matvec CPU; atenção CPU para requisição abaixo do limiar de 64 tokens |
 | Qwen2.5-3B Instruct padrão | Q4_K_M, 1,93 GB | válida | sim | `Olá! Como posso ajudar você hoje?`; EOS observado |
 | Qwen2.5-Coder-3B abliterated | Q4_K_M, 1,93 GB | válida | sim | resposta curta em português; EOS observado em validação anterior |
 | Qwen3-4B Instruct padrão | Q4_K_M, 2,50 GB | válida | sim | resposta curta em português |

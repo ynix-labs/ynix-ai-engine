@@ -242,7 +242,7 @@ As sequências greedy repetiram nos dois modelos e houve zero fallback CPU. O li
 #### Ordem técnica derivada das medições
 
 1. **Decode sem retorno à CPU entre projeções:** manter ativações intermediárias no dispositivo, encadear kernels com barreiras de memória dentro do command buffer e ler logits apenas ao final do forward. A redução deve ser medida em esperas por passo, além de tokens/s.
-2. **GEMM quantizado de verdade no prefill:** o kernel atual reutiliza cada peso entre até oito tokens, mas ainda calcula uma linha de saída por grupo de trabalho. Implementar e validar tiling multidimensional para `Q4_K`/`Q6_K`, reaproveitando tiles de pesos e ativações em várias linhas e tokens.
+2. **Ajustar o tile 2D do GEMM quantizado no prefill:** o kernel já processa tiles de tokens × linhas de saída. Agrupar 2 ou 4 linhas reutiliza ativações entre elas, mas os testes atuais não mostram uma aceleração consistente. Medir com contexto longo e ajustar o esquema de redução/ocupação antes de mudar o padrão.
 3. **KV cache e atenção causal Vulkan:** alocar K/V no dispositivo e executar RoPE, QK-Norm quando aplicável, softmax e soma ponderada em GPU, evitando cópias host↔device no caminho Q/K/V até O.
 4. **Fusão de operações auxiliares:** avaliar `residual + RMSNorm` e RoPE fundidos ou encadeados, preservando barreiras e comparações numéricas.
 
@@ -250,7 +250,7 @@ Esses passos dependem uns dos outros: eliminar a espera após cada projeção re
 
 ### Dimensionamento do tile GEMV no prefill — 19/12/2026
 
-O shader do prefill calcula até oito tokens por grupo de trabalho. Para cada linha da matriz, cada lane decodifica um peso quantizado e o reutiliza nas ativações dos oito tokens; o último tile mascara tokens ausentes. O teste Vulkan usa 17 tokens para cobrir dois tiles e a cauda parcial. Esse kernel reutiliza pesos dentro de uma linha de saída, mas ainda não implementa tiling multidimensional de GEMM.
+O shader do prefill calcula até oito tokens por grupo de trabalho. Para cada linha da matriz, cada lane decodifica um peso quantizado e o reutiliza nas ativações dos oito tokens; o último tile mascara tokens ausentes. O teste Vulkan usa 17 tokens para cobrir dois tiles e a cauda parcial. A variante atual também aceita tiles de 2 ou 4 linhas de saída, reutilizando cada tile de ativação entre linhas; o padrão continua em uma linha até que as medições confirmem ganho.
 
 Build Release e `ctest` passaram na RX 580, também com o backend Vulkan desabilitado. Os testes comparam os resultados tiled com GEMV individual para F16, F32, Q8_0, Q4_K, Q5_K, Q6_K e os demais tipos escalares aceitos.
 
@@ -354,3 +354,16 @@ Adicionei `YNIX_TOKEN_TILE_WIDTH` (4, 8 ou 16) e uma validação de build que ex
 | 8 tokens | 6,81 / 6,92 tokens/s | 5,58 / 5,59 tokens/s | 6,18–7,21 tokens/s | 5,49–5,67 tokens/s |
 
 As medianas diferem menos de 1% no prefill e cerca de 0,4% no decode; uma amostra tile 4 sofreu uma queda ampla de velocidade e aumentou a dispersão. Não há evidência de ganho consistente para trocar o padrão. Tile 8 permanece como default. Separadamente, `generate` com prompt de 40 repetições de `teste` produziu os mesmos 64 IDs greedy nos dois tiles. A opção de largura serve para reproduzir comparações e futuros ajustes, não implica que tiles maiores sejam sempre mais rápidos. Os passos para compilar as variantes estão em [requisitos e compilação](REQUIREMENTS.md).
+
+### GEMM de prefill com tiles de linhas de saída — 20/12/2026
+
+Adicionei um segundo pipeline Vulkan exclusivo do prefill. O shader calcula 1, 2 ou 4 linhas de saída por grupo de trabalho, reutilizando o tile de ativações entre linhas. O pipeline de decode permanece compilado para uma linha, evitando que o aumento de memória compartilhada da variante GEMM reduza a ocupação no caminho token a token. Os parâmetros são `YNIX_OUTPUT_ROW_TILE` no CMake e `-OutputRowTile` no gerador; o build falha se o SPIR-V não corresponder à configuração C++.
+
+Os fixtures Vulkan passaram para tiles de 1, 2 e 4 linhas; a matriz sintética agora tem cinco linhas para cobrir a última linha incompleta nos tiles 2/4. Em Qwen3-0.6B e Qwen3-1.7B Q4_K_M, tile 1, 2 e 4 produziram os mesmos 64 IDs greedy para `Oi`. Cada medição de prefill usou três rodadas, descartou a primeira de aquecimento e usou um prompt com 256 repetições de `teste`:
+
+| Modelo | Tile 1 | Tile 2 | Tile 4 |
+|---|---:|---:|---:|
+| Qwen3 0.6B | 59,54 tokens/s (média de 2 processos) | 60,35 (+1,4%) | 56,37 |
+| Qwen3 1.7B | 19,29 tokens/s (média de 2 processos) | 19,52 (+1,2%) | 18,94 |
+
+No prompt dobrado para 512 repetições, tile 2 ficou praticamente igual no 0.6B (54,31 vs. 54,22 tokens/s) e cerca de 1% mais lento no 1.7B (18,48 vs. 18,66). Os resultados não justificam mudar o padrão de uma linha: a pequena vantagem nos prompts menores desapareceu no contexto mais longo, e tile 4 regrediu. Os IDs não mudaram, mas ainda é preciso testar contextos próximos de 4.096 tokens e reduzir o uso de registradores/compartilhada para obter um ganho estável. O recurso fica disponível como opção experimental; não há alegação de aceleração confirmada.

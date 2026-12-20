@@ -29,7 +29,10 @@ void require(bool condition, const char* message) {
 }
 
 void near(float actual, float expected, float tolerance, const char* message) {
-    if (std::abs(actual - expected) > tolerance) throw std::runtime_error(message);
+    if (std::abs(actual - expected) > tolerance)
+        throw std::runtime_error(std::string(message) + " (actual=" + std::to_string(actual) +
+                                 ", expected=" + std::to_string(expected) +
+                                 ", tolerance=" + std::to_string(tolerance) + ")");
 }
 
 void test_q4_k_decode() {
@@ -250,7 +253,7 @@ void test_vulkan_quantized_matvec() {
     require(backend->weight_cache_budget_bytes() <= backend->available_device_local_memory_bytes(),
             "Vulkan weight cache exceeds currently available local memory");
     constexpr std::size_t width = 512;
-    constexpr std::size_t rows = 4;
+    constexpr std::size_t rows = 5; // Exercises a partial output-row tile when width is 2 or 4.
     constexpr std::size_t blocks_per_row = width / 256;
     std::array<float, width> input{};
     for (std::size_t i = 0; i < width; ++i) input[i] = std::sin(static_cast<float>(i) * 0.03125f);
@@ -371,9 +374,13 @@ void test_vulkan_quantized_matvec() {
                 const auto expected_token = backend->try_matvec(
                     *request_tensors[request], request_weights[request], token_input);
                 require(expected_token.has_value(), "single-token GEMV reference did not execute");
-                for (std::size_t row = 0; row < output_width; ++row)
+                for (std::size_t row = 0; row < output_width; ++row) {
+                    const auto message = "token-batched Vulkan GEMV mismatch: type=" + std::to_string(type) +
+                        ", request=" + std::to_string(request) + ", token=" + std::to_string(token) +
+                        ", row=" + std::to_string(row);
                     near((*token_batch)[request][token * output_width + row], (*expected_token)[row], tolerance,
-                         "token-batched Vulkan GEMV differs from single-token reference");
+                         message.c_str());
+                }
             }
         }
     }

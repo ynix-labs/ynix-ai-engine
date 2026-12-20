@@ -4,6 +4,7 @@
 #include <volk.h>
 
 #include "quantized_gemv_spirv.hpp"
+#include "quantized_gemv_prefill_spirv.hpp"
 #include "silu_gate_spirv.hpp"
 #include "causal_attention_spirv.hpp"
 #include "qkv_transform_spirv.hpp"
@@ -12,9 +13,16 @@
 #ifndef YNIX_TOKEN_TILE_WIDTH
 #define YNIX_TOKEN_TILE_WIDTH 8
 #endif
+#ifndef YNIX_OUTPUT_ROW_TILE
+#define YNIX_OUTPUT_ROW_TILE 1
+#endif
 
 static_assert(YNIX_TOKEN_TILE_WIDTH == ynix_ai_engine::detail::quantized_gemv_token_tile_width,
               "C++ GEMV tile width must match the embedded Vulkan shader; regenerate SPIR-V with the same value");
+static_assert(ynix_ai_engine::detail::quantized_gemv_output_row_tile == 1,
+              "Decode GEMV shader must keep one output row per workgroup");
+static_assert(YNIX_OUTPUT_ROW_TILE == ynix_ai_engine::detail::quantized_gemv_prefill_output_row_tile,
+              "C++ prefill row tile must match its embedded Vulkan shader; regenerate SPIR-V with the same value");
 
 #include <algorithm>
 #include <array>
@@ -74,6 +82,7 @@ struct VulkanBackend::Impl {
     VkPipelineLayout pipeline_layout{VK_NULL_HANDLE};
     VkPipelineLayout attention_pipeline_layout{VK_NULL_HANDLE};
     VkPipeline pipeline{VK_NULL_HANDLE};
+    VkPipeline prefill_pipeline{VK_NULL_HANDLE};
     VkPipeline silu_pipeline{VK_NULL_HANDLE};
     VkPipeline attention_pipeline{VK_NULL_HANDLE};
     VkPipeline qkv_transform_pipeline{VK_NULL_HANDLE};
@@ -283,6 +292,24 @@ struct VulkanBackend::Impl {
         vkDestroyShaderModule(device, shader, nullptr);
         check_vk(pipeline_result, "vkCreateComputePipelines");
 
+        VkShaderModuleCreateInfo prefill_shader_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        prefill_shader_info.codeSize = detail::quantized_gemv_prefill_spirv.size() * sizeof(std::uint32_t);
+        prefill_shader_info.pCode = detail::quantized_gemv_prefill_spirv.data();
+        VkShaderModule prefill_shader = VK_NULL_HANDLE;
+        check_vk(vkCreateShaderModule(device, &prefill_shader_info, nullptr, &prefill_shader),
+                 "vkCreateShaderModule(prefill GEMV)");
+        VkPipelineShaderStageCreateInfo prefill_stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        prefill_stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        prefill_stage.module = prefill_shader;
+        prefill_stage.pName = "main";
+        VkComputePipelineCreateInfo prefill_pipeline_info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        prefill_pipeline_info.stage = prefill_stage;
+        prefill_pipeline_info.layout = pipeline_layout;
+        const auto prefill_pipeline_result = vkCreateComputePipelines(
+            device, VK_NULL_HANDLE, 1, &prefill_pipeline_info, nullptr, &prefill_pipeline);
+        vkDestroyShaderModule(device, prefill_shader, nullptr);
+        check_vk(prefill_pipeline_result, "vkCreateComputePipelines(prefill GEMV)");
+
         VkShaderModuleCreateInfo silu_shader_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         silu_shader_info.codeSize = detail::silu_gate_spirv.size() * sizeof(std::uint32_t);
         silu_shader_info.pCode = detail::silu_gate_spirv.data();
@@ -408,6 +435,7 @@ struct VulkanBackend::Impl {
         if (device != VK_NULL_HANDLE) {
             if (descriptor_pool != VK_NULL_HANDLE) vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
             if (pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, pipeline, nullptr);
+            if (prefill_pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, prefill_pipeline, nullptr);
             if (silu_pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, silu_pipeline, nullptr);
             if (attention_pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, attention_pipeline, nullptr);
             if (qkv_transform_pipeline != VK_NULL_HANDLE)
@@ -1223,7 +1251,7 @@ struct VulkanBackend::Impl {
             input_barrier.size = input_bytes;
             vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  0, 0, nullptr, 1, &input_barrier, 0, nullptr);
-            vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, prefill_pipeline);
             for (std::size_t index = 0; index < work.size(); ++index) {
                 const auto& item = work[index];
                 vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
@@ -1241,7 +1269,8 @@ struct VulkanBackend::Impl {
                     vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                                        0, sizeof(tile_parameters), tile_parameters.data());
                     const auto tile_count = std::min(max_tiles_per_dispatch, token_tiles - first_tile);
-                    vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(item.rows),
+                    const auto row_tiles = (item.rows + YNIX_OUTPUT_ROW_TILE - 1) / YNIX_OUTPUT_ROW_TILE;
+                    vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(row_tiles),
                                   static_cast<std::uint32_t>(tile_count), 1);
                 }
             }
@@ -1446,7 +1475,7 @@ struct VulkanBackend::Impl {
             vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                                  1, &attention_barrier, 0, nullptr, 0, nullptr);
-            vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, prefill_pipeline);
             vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                                     0, 1, &descriptor_sets[0], 0, nullptr);
             const auto token_tiles = (token_count + YNIX_TOKEN_TILE_WIDTH - 1) / YNIX_TOKEN_TILE_WIDTH;
@@ -1459,7 +1488,8 @@ struct VulkanBackend::Impl {
                 vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                                    0, sizeof(projection_parameters), projection_parameters.data());
                 const auto tile_count = std::min(max_tiles_per_dispatch, token_tiles - first_tile);
-                vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(rows),
+                const auto row_tiles = (rows + YNIX_OUTPUT_ROW_TILE - 1) / YNIX_OUTPUT_ROW_TILE;
+                vkCmdDispatch(command_buffer, static_cast<std::uint32_t>(row_tiles),
                               static_cast<std::uint32_t>(tile_count), 1);
             }
             VkBufferMemoryBarrier output_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};

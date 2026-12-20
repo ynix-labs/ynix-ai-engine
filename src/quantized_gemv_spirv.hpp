@@ -1021,4 +1021,5 @@ inline constexpr std::array<std::uint32_t, 6094> quantized_gemv_spirv{
     0x00000000u, 0x000200feu, 0x000001c8u, 0x00010038u,
 };
 inline constexpr std::uint32_t quantized_gemv_token_tile_width = 8;
+inline constexpr std::uint32_t quantized_gemv_output_row_tile = 1;
 }

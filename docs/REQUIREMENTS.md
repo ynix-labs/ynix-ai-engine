@@ -55,7 +55,7 @@ Substitua os dois valores de exemplo por caminhos existentes no seu computador. 
 
 ## Regenerar os shaders Vulkan
 
-O build normal usa o SPIR-V já incluído no código e não exige compilador GLSL. Para alterar os shaders GEMV, SwiGLU, atenção causal, transformação QKV ou residual/RMSNorm, instale `glslang` e execute o gerador dos cinco shaders:
+O build normal usa o SPIR-V já incluído no código e não exige compilador GLSL. Para alterar os shaders GEMV, SwiGLU, atenção causal, transformação QKV ou residual/RMSNorm, instale `glslang` e execute o gerador dos shaders:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `
@@ -63,20 +63,21 @@ powershell -NoProfile -ExecutionPolicy Bypass `
   -Compiler 'CAMINHO\PARA\glslang.exe'
 ```
 
-O padrão usa tile 8. Para experimentar outra largura, passe o mesmo valor ao gerador e ao CMake. Exemplo com tile 4:
+O padrão usa oito tokens e uma linha de saída por grupo de trabalho. Para experimentar outra largura de token ou agrupar linhas de saída no GEMV de prefill, passe os mesmos valores ao gerador e ao CMake. Exemplo com oito tokens e duas linhas de saída por grupo:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `
   -File .\scripts\compile_vulkan_shader.ps1 `
   -Compiler 'CAMINHO\PARA\glslang.exe' `
-  -TokenTileWidth 4
+  -TokenTileWidth 8 `
+  -OutputRowTile 2
 
-cmake -S . -B build-tile4 -DYNIX_TOKEN_TILE_WIDTH=4
-cmake --build build-tile4 --config Release --parallel
-ctest --test-dir build-tile4 --output-on-failure
+cmake -S . -B build-gemm2 -DYNIX_TOKEN_TILE_WIDTH=8 -DYNIX_OUTPUT_ROW_TILE=2
+cmake --build build-gemm2 --config Release --parallel
+ctest --test-dir build-gemm2 --output-on-failure
 ```
 
-Os valores aceitos são 4, 8 e 16. O build verifica que a largura do C++ corresponde ao SPIR-V incluído; se forem diferentes, a compilação falha. Para voltar ao padrão, regenere os shaders sem `-TokenTileWidth` (ou informe `8`) e configure `-DYNIX_TOKEN_TILE_WIDTH=8`. Depois, recompile o projeto e rode a suíte com `ctest --test-dir build --output-on-failure`.
+`TokenTileWidth` aceita 4, 8 ou 16; `OutputRowTile` aceita 1, 2 ou 4. O build verifica que C++ e SPIR-V usam os mesmos valores e falha quando não correspondem. O tile de saída maior só é usado no prefill; o pipeline de decode mantém uma linha para evitar aumento de uso de memória compartilhada. As variantes de duas/quatro linhas são experimentais e devem ser medidas no hardware-alvo. Para voltar ao padrão, regenere os shaders sem argumentos de tile e configure `-DYNIX_TOKEN_TILE_WIDTH=8 -DYNIX_OUTPUT_ROW_TILE=1`. Em seguida, compile novamente e rode `ctest`.
 
 ## Navegação
 
