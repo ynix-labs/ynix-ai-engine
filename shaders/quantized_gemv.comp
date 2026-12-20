@@ -6,11 +6,14 @@
 #ifndef OUTPUT_ROW_TILE
 #define OUTPUT_ROW_TILE 1
 #endif
+#ifndef WORKGROUP_SIZE
+#define WORKGROUP_SIZE 128
+#endif
 
 // One workgroup cooperates on each output row. Each lane decodes a strided
 // subset of the quantized row, then reduces partial sums in shared memory.
 // Two Radeon Polaris 64-lane wavefronts cooperate on each output row.
-layout(local_size_x = 128) in;
+layout(local_size_x = WORKGROUP_SIZE) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer WeightBuffer { uint weights[]; };
 layout(set = 0, binding = 1, std430) readonly buffer InputBuffer { float input_values[]; };
@@ -27,7 +30,7 @@ layout(push_constant) uniform Parameters {
     uint input_token_stride;
 } parameters;
 
-shared float partial_sums[TOKEN_TILE_WIDTH][OUTPUT_ROW_TILE][128];
+shared float partial_sums[TOKEN_TILE_WIDTH][OUTPUT_ROW_TILE][WORKGROUP_SIZE];
 
 uint load_byte(uint offset) {
     return (weights[offset >> 2] >> ((offset & 3u) * 8u)) & 0xffu;

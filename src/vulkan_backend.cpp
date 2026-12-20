@@ -21,6 +21,9 @@
 #ifndef YNIX_OUTPUT_ROW_TILE
 #define YNIX_OUTPUT_ROW_TILE 1
 #endif
+#ifndef YNIX_PREFILL_WORKGROUP_SIZE
+#define YNIX_PREFILL_WORKGROUP_SIZE 64
+#endif
 
 static_assert(YNIX_TOKEN_TILE_WIDTH == ynix_ai_engine::detail::quantized_gemv_token_tile_width,
               "C++ GEMV tile width must match the embedded Vulkan shader; regenerate SPIR-V with the same value");
@@ -30,6 +33,8 @@ static_assert(YNIX_PREFILL_TOKEN_TILE_WIDTH == ynix_ai_engine::detail::quantized
               "C++ prefill token tile must match its embedded Vulkan shader; regenerate SPIR-V with the same value");
 static_assert(YNIX_OUTPUT_ROW_TILE == ynix_ai_engine::detail::quantized_gemv_prefill_output_row_tile,
               "C++ prefill row tile must match its embedded Vulkan shader; regenerate SPIR-V with the same value");
+static_assert(YNIX_PREFILL_WORKGROUP_SIZE == ynix_ai_engine::detail::quantized_gemv_prefill_workgroup_size,
+              "C++ prefill workgroup size must match its embedded Vulkan shader; regenerate SPIR-V with the same value");
 
 #include <algorithm>
 #include <array>

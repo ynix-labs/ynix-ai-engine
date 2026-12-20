@@ -108,3 +108,7 @@ Cada marco estável será publicado em commits no repositório público `ynix-la
 **Tile de prefill 8×1 também rejeitado (20/12/2026):** Qwen3 4B/512 mediu 24,19 tok/s contra 26,40 no 16×1 (−8,4%), embora usasse 36 VGPR/4 KiB LDS contra 52 VGPR/8 KiB. Mantive o tile 16×1; IDs repetíveis e CTest passou após restaurar a configuração padrão.
 
 **Tile de duas linhas de saída rejeitado (20/12/2026):** com token tile 16×1 no Qwen3 4B/512, duas linhas mediram 25,20 tok/s, 4,5% abaixo da linha única (26,40), e elevaram o uso de 52 VGPR/8 KiB para 68 VGPR/16 KiB LDS. Mantive uma linha e validei CTest em Vulkan/CPU-only.
+
+## Meta ativa: Qwen3 0.6B comparado ao llama.cpp
+
+Trabalhar só no Qwen3 0.6B Q4_K_M até o throughput da Ynix se aproximar ou superar o `llama-server` Vulkan na mesma RX 580. Referência de 512 tokens: Ynix 138,50 tok/s prefill e 21,24 tok/s decode; llama.cpp 906,97 e 32,67. IDs greedy iguais. Referência de 1.024 tokens: Ynix 103,54/15,25; llama.cpp 903,29/31,14. O gargalo principal identificado é a execução do prefill como GEMV por token frente ao caminho de multiplicação matricial em tiles do llama.cpp. Investigar primeiro um GEMM Q4_K batelado para múltiplos tokens, sem comprometer paridade. Não expandir benchmarks para outros modelos durante esse marco.

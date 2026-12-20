@@ -66,3 +66,5 @@ Teste de tile 4×1 no Qwen3 4B/512: 18,15 tok/s contra 26,40 no 16×1; rejeitado
 Teste de tile 8×1: 24,19 tok/s (−8,4% vs. 16×1), também rejeitado. Recursos Vulkan caíram, throughput também; tile 16×1 restaurado e validado.
 
 Tile de duas linhas de saída com token tile 16 mediu 25,20 tok/s, abaixo de 26,40 na configuração de uma linha e com maior uso de VGPR/LDS. Rejeitado; padrão restaurado e CTest passou com Vulkan e CPU-only.
+
+**Meta ativa — Qwen3 0.6B:** comparar apenas Qwen3 0.6B Q4_K_M na Ynix e no llama.cpp Vulkan. Em 512 tokens, Ynix alcança 15,3% da taxa de prefill e 65,0% do decode, com IDs greedy iguais. Em 1.024 tokens, alcança 11,5%/49,0%. Build Release e CTest passam. A análise da rota `mul_mm` indica que a prioridade é um GEMM de prefill que processe vários tokens juntos; workgroup 64 e lote 512, isoladamente, não fecham o gap.
